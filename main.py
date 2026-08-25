@@ -2,6 +2,8 @@
 """Maine News Ecosystem Map - command line entry point.
 
     python main.py doctor                                  check configuration
+    python main.py geo fetch                                ingest municipal boundaries
+    python main.py geo resolve "Machias" "Rangeley"          name -> GEOID
     python main.py discover "Washington County, Maine"      run a sweep
     python main.py review                                   decide on candidates
     python main.py runs                                     recent runs and cost
@@ -22,6 +24,8 @@ import typer
 from src.agent.agent import EcosystemAgent, RunOutcome
 from src.agent.repository import JsonlRepository
 from src.agent.schemas import ReviewDecision
+from src.geo import Gazetteer, GeoStore, tiger
+from src.geo.store import GeoNotIngestedError
 from src.utils.config import settings
 from src.utils.logger import configure_logging, get_logger, log_path
 
@@ -30,6 +34,11 @@ app = typer.Typer(
     no_args_is_help=True,
     help="Map how information is produced, distributed, and consumed across Maine.",
 )
+geo_app = typer.Typer(
+    no_args_is_help=True,
+    help="Municipal boundaries and town-name resolution (deterministic, no model).",
+)
+app.add_typer(geo_app, name="geo")
 log = get_logger("cli")
 
 
@@ -131,6 +140,109 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
     typer.secho("\nReady to run a sweep.", fg=typer.colors.GREEN, bold=True)
+
+
+@geo_app.command("fetch")
+def geo_fetch(
+    vintage: Annotated[
+        int | None,
+        typer.Option(
+            "--vintage",
+            help="TIGER vintage year, e.g. 2020. Omit for the current boundaries.",
+        ),
+    ] = None,
+    simplify: Annotated[
+        float,
+        typer.Option(
+            "--simplify",
+            min=0.0,
+            max=0.05,
+            help="Simplification tolerance in degrees. 0 keeps full resolution (~7 MB).",
+        ),
+    ] = tiger.DEFAULT_SIMPLIFY_OFFSET,
+) -> None:
+    """Ingest Maine's county subdivisions from the Census TIGERweb service.
+
+    Deterministic and re-runnable. This is the prerequisite for every map: it
+    is what turns the town names in coverage claims into GEOIDs.
+    """
+    configure_logging()
+    store = GeoStore()
+
+    typer.echo(f"Fetching Maine county subdivisions (vintage={vintage or 'current'}) ...")
+    try:
+        municipalities = tiger.fetch_subdivisions(vintage)
+        typer.echo(f"  {len(municipalities)} subdivisions")
+        typer.echo(f"Fetching boundaries (simplify={simplify}) ...")
+        geometries = tiger.fetch_geometries(vintage, simplify_offset=simplify)
+        typer.echo(f"  {len(geometries)} boundaries")
+    except tiger.TigerError as exc:
+        typer.secho(f"\nfetch failed: {exc}", fg=typer.colors.RED)
+        raise typer.Exit(code=1) from exc
+
+    manifest = store.write(
+        municipalities,
+        geometries,
+        vintage=str(vintage or "current"),
+        simplify_offset=simplify,
+        source=tiger.SERVICE_URL,
+    )
+
+    counts: dict[str, int] = {}
+    for municipality in municipalities:
+        counts[municipality.muni_type.value] = counts.get(municipality.muni_type.value, 0) + 1
+
+    typer.echo("")
+    typer.secho(
+        f"Wrote {manifest.municipality_count} municipalities to {store.directory}", bold=True
+    )
+    for form, count in sorted(counts.items(), key=lambda item: -item[1]):
+        typer.echo(f"  {form:14} {count:>4}")
+
+    gazetteer = Gazetteer(municipalities)
+    if gazetteer.ambiguous_keys:
+        typer.secho(
+            f"\n{len(gazetteer.ambiguous_keys)} name(s) are ambiguous and need a qualifier:",
+            fg=typer.colors.YELLOW,
+        )
+        for key in sorted(gazetteer.ambiguous_keys):
+            typer.echo(f"  {key}")
+
+
+@geo_app.command("resolve")
+def geo_resolve(
+    names: Annotated[list[str], typer.Argument(help="Town names to resolve to GEOIDs.")],
+) -> None:
+    """Resolve town names to GEOIDs, reporting misses and ambiguity explicitly."""
+    configure_logging()
+    try:
+        municipalities = GeoStore().read_municipalities()
+    except GeoNotIngestedError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(code=1) from exc
+
+    gazetteer = Gazetteer(municipalities)
+    colors = {
+        "exact": typer.colors.GREEN,
+        "normalized": typer.colors.GREEN,
+        "ambiguous": typer.colors.YELLOW,
+        "not_found": typer.colors.RED,
+    }
+
+    unresolved = 0
+    for name in names:
+        match = gazetteer.resolve(name)
+        if not match.resolved:
+            unresolved += 1
+        typer.secho(
+            f"{name:32} {match.outcome:11} {match.geoid or '-':12} {match.resolved_name or ''}",
+            fg=colors.get(match.outcome),
+        )
+        if match.note:
+            typer.echo(f"{'':32} {match.note}")
+
+    if unresolved:
+        raise typer.Exit(code=1)
 
 
 @app.command()

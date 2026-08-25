@@ -23,6 +23,7 @@ logs/*
 # Downloaded source data (large, reproducible via `main.py geo fetch`)
 data/raw/
 data/cache/
+data/geo/
 *.zip
 *.shp
 *.shx
