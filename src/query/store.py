@@ -149,7 +149,10 @@ class JsonlQueryStore:
         self._repository = JsonlRepository(path) if path else JsonlRepository()
 
     def _approved(self) -> list[tuple[str, EnrichedOutlet | None, object]]:
-        staged = self._repository._candidates.values()  # noqa: SLF001 - same package boundary
+        # Reaches into the repository's candidate map directly: same package
+        # boundary, and the read side needs the staged records rather than the
+        # protocol's public run/candidate accessors.
+        staged = self._repository._candidates.values()
         return [
             (item.dedupe_key, item.enriched, item)
             for item in staged

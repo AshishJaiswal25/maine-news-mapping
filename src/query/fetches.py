@@ -239,7 +239,11 @@ def ownership_concentration(store: QueryStore) -> FetchResult:
     ]
     if unknown_count:
         rows.append(
-            {"owner": "(ownership not established)", "outlets": unknown_count, "share_of_known": None}
+            {
+                "owner": "(ownership not established)",
+                "outlets": unknown_count,
+                "share_of_known": None,
+            }
         )
 
     note = None
