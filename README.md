@@ -14,11 +14,20 @@ Layers B through F, the deterministic Census/FCC ETL, the read API, and the ArcG
 
 | Area | State |
 | --- | --- |
-| Collection agent (discover, dedupe, enrich, human review) | Working |
+| Collection agent (discover, dedupe, enrich, human review) | Working, never run against the live API |
+| Municipal geography (529 subdivisions, name to GEOID) | Working |
+| Read-side query layer | Working, no data to answer from yet |
+| render_map contract | Defined and tested |
 | ArcGIS Enterprise MCP client (geocoding, feature queries) | Wired, needs a portal to test against |
 | Cost accounting and per-run spend ceiling | Working |
 | Persistence | JSONL file store; PostGIS schema drafted but parked |
-| Layers B-F, ETL connectors, read API, publish step | Not started |
+| Desert and resilience scores | Blocked on a methodology decision, see `docs/question-desert-score-methodology.md` |
+| Frontend interactive map | Not started. Stack chosen: React, TypeScript, Vite |
+| Layers B-F, ETL connectors, publish step | Not started |
+
+The registry is currently empty.
+The collection agent works but has not been run against the live API, so there are no outlets to answer questions about, score, or map.
+That is the next gate, and it needs a small API budget.
 
 ## Architecture
 
@@ -121,6 +130,10 @@ Town names are simply left unresolved and the run reports the capability it went
 ## Usage
 
 ```bash
+# Ingest municipal boundaries. Do this first; nothing is mappable without it.
+.venv/bin/python main.py geo fetch
+.venv/bin/python main.py geo resolve "Machias" "Rangeley plantation"
+
 # Run a sweep. Stops for review; nothing is promoted automatically.
 .venv/bin/python main.py discover "Washington County, Maine"
 .venv/bin/python main.py discover "tribal media across Maine" --target 8 --sweeps 1
@@ -156,6 +169,10 @@ src/
   tools/          agent tools
     search.py       Anthropic server-side web search / fetch
     arcgis_mcp.py   ArcGIS Enterprise MCP catalog client
+  geo/            municipal geography - the join key everything resolves to
+    tiger.py        Census TIGERweb fetch, deterministic
+    gazetteer.py    town name -> GEOID, refuses to guess when ambiguous
+    store.py        on-disk boundary cache with a provenance manifest
   models/         LLM clients (not ORM models)
     llm_client.py   client construction + cost accounting
     embeddings.py   deliberately unimplemented; see the module docstring
@@ -222,7 +239,8 @@ Nothing currently uses either.
 
 Worth being explicit about, since several are load-bearing for later layers.
 
-- **Municipality resolution is not implemented.** `CoverageClaim.municipality_geoid` is always null. Resolving a town name to a GEOID needs either the published municipal boundary layer in ArcGIS Enterprise (via `query_data`) or the parked PostGIS schema.
+- **Coverage claims are not yet joined to GEOIDs.** `src/geo` resolves town names to GEOIDs and the boundary set is ingested, but `CoverageClaim.municipality_geoid` is still populated nowhere. Wiring the gazetteer into enrichment is a small change, gated only on there being collected data to wire it for.
+- **Four Maine town names are irreducibly ambiguous.** Rangeley, Lincoln, Unity, and Penobscot Indian Island each name two subdivisions. Rangeley town and Rangeley plantation are both in Franklin County, so a county qualifier cannot separate them. The gazetteer returns `ambiguous` rather than guessing, and callers have to handle it.
 - **Fuzzy dedupe is conservative.** It matches on registrable domain and normalized name only. "The Ellsworth American" and "Ellsworth American Inc." collide correctly; a rebranded outlet will not. False merges are much more costly than duplicates a reviewer rejects, so this errs toward letting duplicates through to review.
 - **Cost figures are estimates.** The pricing table in `llm_client.py` is a static snapshot; the Anthropic Console is authoritative. Unknown model ids are billed at the most expensive tier, so an unrecognized model stops a run early rather than overspending.
 - **`status` needs the Postgres checkpointer to be useful.** The default in-memory checkpointer does not survive the process, so cross-process inspection of a paused run requires wiring `postgres_checkpointer()` in `src/agent/graph.py`.
