@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class FetchRecord(BaseModel):
@@ -58,26 +58,148 @@ class SurveyNote(BaseModel):
     )
 
 
+class MapLayer(BaseModel):
+    """Where the geometry comes from.
+
+    Three modes, in order of how much data crosses the wire:
+
+    ``feature_service``  the frontend loads a hosted layer directly and we send
+      only a URL, a filter, and a renderer. Nothing large is transferred. Not
+      usable yet - no boundary layer has been published to ArcGIS.
+    ``value_join``  the default here. The frontend loads the boundary set once
+      from this service and joins ``values`` onto it by GEOID, so a recomputed
+      score is a few kilobytes rather than a re-sent basemap.
+    ``inline_geojson``  small ad-hoc results only.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["feature_service", "value_join", "inline_geojson"]
+    feature_service_url: str | None = None
+    definition_expression: str | None = Field(
+        default=None, description="Server-side filter, e.g. \"county IN ('Washington')\"."
+    )
+    join_key: str = Field(
+        default="geoid",
+        description="Feature property the values map is keyed on. GEOID throughout.",
+    )
+    values: dict[str, float] = Field(
+        default_factory=dict, description="Feature id to value, for value_join mode."
+    )
+    geojson: dict[str, Any] | None = None
+
+
+class MapRenderer(BaseModel):
+    """How to symbolize the layer.
+
+    Extend the ``type`` enum to add a symbolization. Do not add a parallel tool:
+    the frontend switches on exactly this field, and a second rendering path
+    would have to reimplement the legend and popup handling.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["class_breaks", "heatmap", "graduated_symbol", "simple"]
+    field: str | None = Field(default=None, description="Value field being symbolized.")
+    breaks: list[float] = Field(
+        default_factory=list, description="Class break upper bounds, ascending."
+    )
+    ramp: Literal["sequential", "diverging"] = "sequential"
+
+    @model_validator(mode="after")
+    def _breaks_ascend(self) -> MapRenderer:
+        if self.breaks != sorted(self.breaks):
+            raise ValueError(f"renderer breaks must ascend, got {self.breaks}")
+        return self
+
+
+class MapLegend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = ""
+    show: bool = True
+
+
+class MapPopup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title_field: str | None = None
+    fields: list[str] = Field(default_factory=list)
+
+
 class MapSpec(BaseModel):
     """A rendering instruction for the interface.
 
-    ``status`` exists so the interface can explain why no map appeared rather
-    than silently showing prose. Choropleth output stays unavailable until
-    municipal boundaries are loaded - drawing a coverage map from the handful of
-    town names that happen to appear in coverage claims would imply statewide
-    survey coverage that does not exist.
+    This is the input the agent emits for the ``render_map`` client tool. It
+    describes what to draw; it never contains pixels.
+
+    ``status`` and ``reason`` are the reason this is not simply the schema from
+    the build brief. The interface must be able to explain why no map appeared
+    rather than silently showing prose, and - more importantly - a choropleth
+    drawn from the handful of town names that happen to appear in coverage
+    claims would imply statewide survey coverage that does not exist. A spec
+    that cannot say "not surveyed" cannot avoid that, so the field stays
+    required and is checked below.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     status: Literal["ready", "unavailable"] = "unavailable"
     kind: Literal["none", "table", "bar", "choropleth", "points"] = "none"
-    reason: str | None = Field(
-        default=None, description="Why no map, when status is unavailable."
-    )
+    reason: str | None = Field(default=None, description="Why no map, when status is unavailable.")
+
+    title: str = ""
+    basemap: str = "gray-vector"
+    extent: str = Field(default="maine", description="Named initial extent.")
+
+    layer: MapLayer | None = None
+    renderer: MapRenderer | None = None
+    legend: MapLegend = Field(default_factory=MapLegend)
+    popup: MapPopup = Field(default_factory=MapPopup)
+
+    # Retained for the non-map visuals, which need only two column names.
     label_field: str | None = None
     value_field: str | None = None
     caption: str | None = None
+
+    @classmethod
+    def none(cls, reason: str) -> MapSpec:
+        """A spec for "no map here, and this is why".
+
+        The reason is required rather than defaulted, so every blank map area in
+        the interface can explain itself.
+        """
+        return cls(status="unavailable", kind="none", reason=reason)
+
+    @model_validator(mode="after")
+    def _status_is_coherent(self) -> MapSpec:
+        """Refuse specs that would render as a misleading or blank map.
+
+        Both directions are enforced. An ``unavailable`` spec without a reason
+        gives the interface nothing to display, and a geographic spec marked
+        ``ready`` without a layer would mount an empty map that looks like a
+        finding of "no data anywhere".
+        """
+        if self.status == "unavailable":
+            if not self.reason:
+                raise ValueError("an unavailable map spec must say why in `reason`")
+            return self
+
+        if self.kind in ("choropleth", "points"):
+            if self.layer is None:
+                raise ValueError(f"a {self.kind} map marked ready needs a layer")
+            if self.renderer is None:
+                raise ValueError(f"a {self.kind} map marked ready needs a renderer")
+
+            mode = self.layer.mode
+            if mode == "feature_service" and not self.layer.feature_service_url:
+                raise ValueError("feature_service mode needs feature_service_url")
+            if mode == "value_join" and not self.layer.values:
+                raise ValueError("value_join mode needs a non-empty values map")
+            if mode == "inline_geojson" and not self.layer.geojson:
+                raise ValueError("inline_geojson mode needs geojson")
+
+        return self
 
 
 class Answer(BaseModel):
@@ -98,7 +220,9 @@ class Answer(BaseModel):
         description="The data behind the answer, for the interface to tabulate.",
     )
     survey_note: SurveyNote
-    map_spec: MapSpec = Field(default_factory=MapSpec)
+    map_spec: MapSpec = Field(
+        default_factory=lambda: MapSpec.none("No map was produced for this answer.")
+    )
     unanswerable_reason: str | None = Field(
         default=None,
         description=(
