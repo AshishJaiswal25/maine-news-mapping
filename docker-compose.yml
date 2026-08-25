@@ -1,0 +1,44 @@
+name: mnem
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    container_name: mnem-db
+    environment:
+      POSTGRES_USER: mnem
+      POSTGRES_PASSWORD: mnem
+      POSTGRES_DB: mnem
+      # Deterministic collation so ORDER BY is stable across machines.
+      POSTGRES_INITDB_ARGS: "--locale=C.UTF-8"
+    ports:
+      # 5433 on the host to avoid colliding with a local Postgres on 5432.
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mnem -d mnem"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # Optional: browse and query the spatial data without installing QGIS.
+  # Start with: docker compose --profile tools up pgadmin
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: mnem-pgadmin
+    profiles: ["tools"]
+    environment:
+      PGADMIN_DEFAULT_EMAIL: dev@localhost
+      PGADMIN_DEFAULT_PASSWORD: mnem
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

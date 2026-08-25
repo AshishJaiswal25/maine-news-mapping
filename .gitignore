@@ -1,0 +1,36 @@
+# Environment and secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs
+logs/*
+!logs/.gitkeep
+
+# Downloaded source data (large, reproducible via `main.py geo fetch`)
+data/raw/
+data/cache/
+*.zip
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

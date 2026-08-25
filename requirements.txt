@@ -1,0 +1,47 @@
+# Runtime dependencies for the Maine News Ecosystem Map.
+#   requirements-dev.txt      tests, lint, types
+#   requirements-publish.txt  ArcGIS Online publishing (heavy, isolate it)
+
+# --- Agent orchestration ---
+langgraph>=0.3.0
+langgraph-checkpoint-postgres>=1.0.6
+langchain-core>=0.3.29
+# Claude access. Pulls the anthropic SDK transitively - do not pin anthropic
+# here as well, or the two constraints will fight during resolution.
+langchain-anthropic>=0.3.0
+
+# --- MCP (server we publish + external servers the agent consumes) ---
+mcp[cli]>=1.2.0
+langchain-mcp-adapters>=0.1.0
+
+# --- API layer ---
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+
+# --- Config and validation ---
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+
+# --- Database (PostGIS) ---
+SQLAlchemy>=2.0.36
+GeoAlchemy2>=0.15.2
+# psycopg 3. langgraph-checkpoint-postgres needs this too; the [binary] extra
+# avoids a local libpq build.
+psycopg[binary,pool]>=3.2.3
+alembic>=1.14.0
+
+# --- Geospatial ETL ---
+geopandas>=1.0.1
+shapely>=2.0.6
+pyogrio>=0.10.0
+pyproj>=3.7.0
+pandas>=2.2.3
+
+# --- CLI, HTTP, logging, retries ---
+typer>=0.15.1
+# httpx2, not httpx: the mcp SDK and the anthropic SDK are both built on it,
+# so using it here keeps one HTTP stack in the environment instead of two.
+httpx2>=0.1.0
+structlog>=24.4.0
+tenacity>=9.0.0

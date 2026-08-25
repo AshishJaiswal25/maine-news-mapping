@@ -1,0 +1,395 @@
+"""The conversational query agent.
+
+Flow: bind the fetch tools, let the model choose and call them, then run one
+final constrained call that writes prose from the returned rows and nothing
+else. Reuses ``agent.executor`` for both halves.
+
+The structural guarantee lives in ``_assemble``. The model produces only prose
+and an optional "this cannot be answered" reason; the survey note, the fetch
+audit trail, and the rows are all assembled from recorded execution. The model
+is therefore unable to omit, soften, or paraphrase the caveat about what has
+actually been surveyed, which is the one thing that must never be lost.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Literal
+
+from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.agent import executor
+from src.models.llm_client import UsageTracker, build_chat_model
+from src.query import fetches
+from src.query.schemas import Answer, FetchRecord, MapSpec, SurveyNote
+from src.query.store import JsonlQueryStore, QueryStore
+from src.utils.config import Effort
+from src.utils.logger import get_logger
+from src.vocab import Medium, OutletStatus, OwnershipType
+
+log = get_logger(__name__)
+
+QUERY_SYSTEM = """\
+You answer questions about the Maine News Ecosystem Map for people who are not \
+data analysts: town managers, newsroom editors, grant officers, community \
+organizers, and researchers.
+
+HOW YOU WORK
+
+You have a fixed set of fetch tools over the collected dataset. You do not write \
+queries and you cannot invent new ones. Choose the fetch that answers the \
+question, call it, and answer from what it returns.
+
+GROUNDING - THIS IS THE WHOLE JOB
+
+State only what the returned rows support. You know a great deal about Maine and \
+about journalism from your training; none of it belongs in these answers. If a \
+fetch returns nothing, the answer is that we have no record of it - not what you \
+believe to be true.
+
+Never fill a gap with a plausible guess. A town manager may act on what you say.
+
+ABSENCE OF DATA IS NOT ABSENCE OF NEWS
+
+This dataset is early and covers only the scopes that have been surveyed. When a \
+fetch returns no rows, that means one of two very different things:
+
+  - no outlet covers that town, within a scope we surveyed; or
+  - we have not surveyed that area at all.
+
+Never state or imply the first when the second is the case. Call survey_status \
+whenever a question turns on something being absent, and say plainly which \
+situation applies. A caveat is attached to every answer automatically, so do not \
+worry about repeating it - but your prose must not contradict it.
+
+WHEN A QUESTION CANNOT BE ANSWERED
+
+Several important questions cannot be answered from the current data - which \
+towns are news deserts, or how coverage compares against health and economic \
+indicators. The fetch tools will tell you so and explain what is missing. Relay \
+that plainly and say what would be needed. This is a useful answer, not a \
+failure, and it is far better than a number that looks authoritative.
+
+STYLE
+
+Answer in plain language. Name specific outlets and towns from the rows rather \
+than summarizing vaguely. Two or three sentences is usually right; a table of \
+rows accompanies your answer, so do not restate every row in prose. No preamble \
+about what you are about to do.\
+"""
+
+EXTRACT_INSTRUCTION = (
+    "Now write the answer, using only what the fetches returned. If the question "
+    "could not be answered from the data, set unanswerable_reason and explain what "
+    "is missing rather than guessing."
+)
+
+
+# --- Fetch argument schemas -------------------------------------------------
+# One per fetch. Explicit rather than inferred so the descriptions the model
+# sees are written for it, not derived from Python signatures.
+
+
+class _NoArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _TownArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    municipality: str = Field(description="Maine town or city name, e.g. 'Machias'.")
+
+
+class _OutletArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outlet_name: str = Field(description="Full or partial outlet name.")
+
+
+class _FindOutletsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name_contains: str | None = Field(default=None, description="Substring of the name.")
+    medium: str | None = Field(
+        default=None,
+        description="One of: " + ", ".join(sorted(m.value for m in Medium)),
+    )
+    status: str | None = Field(
+        default=None,
+        description="One of: " + ", ".join(sorted(s.value for s in OutletStatus)),
+    )
+    ownership_type: str | None = Field(
+        default=None,
+        description="One of: " + ", ".join(sorted(o.value for o in OwnershipType)),
+    )
+    funding_model: str | None = Field(default=None, description="e.g. philanthropy, advertising.")
+
+
+class _NewsDesertArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    min_population: int = Field(default=0, ge=0, description="Ignore towns below this population.")
+
+
+class _CompareArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    indicator: str = Field(description="Indicator to compare, e.g. 'opioid overdoses'.")
+
+
+class _ModelAnswer(BaseModel):
+    """What the model is allowed to produce.
+
+    Deliberately narrow. The survey note, rows, and audit trail are assembled
+    from recorded execution rather than asked for, so they cannot be softened.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=4000)
+    unanswerable_reason: str | None = None
+    suggested_visual: Literal["none", "table", "bar"] = "table"
+    visual_label_field: str | None = None
+    visual_value_field: str | None = None
+
+
+class QueryAgent:
+    """Answers natural-language questions about the collected dataset."""
+
+    def __init__(
+        self,
+        store: QueryStore | None = None,
+        *,
+        tracker: UsageTracker | None = None,
+    ) -> None:
+        self.store = store or JsonlQueryStore()
+        self.tracker = tracker or UsageTracker()
+        # Medium effort: routing a question to one of nine fetches is a much
+        # narrower judgment than open-ended discovery, and this path is
+        # interactive so latency is visible to the user.
+        self.model = build_chat_model(effort=Effort.MEDIUM, max_tokens=4096)
+
+    def _build_tools(self, recorder: list[FetchRecord]) -> list[StructuredTool]:
+        """Wrap each fetch as a tool that records its own invocation."""
+
+        def wrap(
+            name: str,
+            description: str,
+            args_schema: type[BaseModel],
+            fn: Callable[..., fetches.FetchResult],
+        ) -> StructuredTool:
+            def run(**kwargs: Any) -> dict[str, Any]:
+                rows, note = fn(self.store, **kwargs)
+                recorder.append(
+                    FetchRecord(
+                        fetch=name, arguments=kwargs, row_count=len(rows), note=note
+                    )
+                )
+                log.info("query.fetch", fetch=name, rows=len(rows), note=bool(note))
+                # The note is returned to the model as well as recorded: it is
+                # what tells the model whether an empty result means "nothing
+                # matched" or "this cannot be computed".
+                return {"rows": rows, "note": note}
+
+            return StructuredTool.from_function(
+                func=run,
+                name=name,
+                description=description,
+                args_schema=args_schema,
+            )
+
+        return [
+            wrap(
+                "survey_status",
+                "What has been surveyed so far, and when. Call this whenever the "
+                "question turns on something being absent.",
+                _NoArgs,
+                lambda store: fetches.survey_status(store),
+            ),
+            wrap(
+                "registry_summary",
+                "Counts of approved outlets by medium and operating status.",
+                _NoArgs,
+                lambda store: fetches.registry_summary(store),
+            ),
+            wrap(
+                "find_outlets",
+                "Approved outlets matching optional filters on name, medium, status, "
+                "ownership type, or funding model.",
+                _FindOutletsArgs,
+                fetches.find_outlets,
+            ),
+            wrap(
+                "coverage_for_town",
+                "Which outlets cover a named town, and how closely.",
+                _TownArgs,
+                lambda store, municipality: fetches.coverage_for_town(store, municipality),
+            ),
+            wrap(
+                "towns_covered_by",
+                "Which towns a named outlet covers.",
+                _OutletArgs,
+                lambda store, outlet_name: fetches.towns_covered_by(store, outlet_name),
+            ),
+            wrap(
+                "ownership_concentration",
+                "Outlet counts per owner, for ownership-concentration questions.",
+                _NoArgs,
+                lambda store: fetches.ownership_concentration(store),
+            ),
+            wrap(
+                "news_deserts",
+                "Towns with no primary coverage. Reports what is missing if it "
+                "cannot yet be computed.",
+                _NewsDesertArgs,
+                lambda store, min_population=0: fetches.news_deserts(store, min_population),
+            ),
+            wrap(
+                "compare_needs_to_supply",
+                "Compare a community indicator against news supply.",
+                _CompareArgs,
+                lambda store, indicator: fetches.compare_needs_to_supply(store, indicator),
+            ),
+        ]
+
+    def _survey_note(self) -> SurveyNote:
+        """Build the note from the store. Never model-generated."""
+        coverage = self.store.survey_coverage()
+
+        if coverage.is_empty:
+            caveat = (
+                "No area has been surveyed yet and the outlet registry is empty. "
+                "Nothing here should be read as evidence that coverage is absent."
+            )
+            completeness: Literal["none", "partial", "scoped"] = "none"
+        else:
+            scopes = ", ".join(coverage.scopes) or "unrecorded scopes"
+            caveat = (
+                f"Collection so far covers: {scopes}. "
+                f"{coverage.outlets_in_registry} outlet(s) approved"
+                + (
+                    f", {coverage.pending_review} awaiting review. "
+                    if coverage.pending_review
+                    else ". "
+                )
+                + "Outside the surveyed scopes, absence of an outlet means it has not "
+                "been looked for, not that none exists."
+            )
+            # Only "partial" is reachable today. Deciding that a question falls
+            # inside a surveyed scope needs municipal boundaries to test a town
+            # against a county, so "scoped" stays unreachable until those load.
+            completeness = "partial"
+
+        return SurveyNote(
+            completeness=completeness,
+            scopes_surveyed=coverage.scopes,
+            last_surveyed_at=coverage.last_surveyed_at,
+            outlets_in_registry=coverage.outlets_in_registry,
+            pending_review=coverage.pending_review,
+            caveat=caveat,
+        )
+
+    def _assemble(
+        self, model_answer: _ModelAnswer, records: list[FetchRecord], rows: list[dict[str, Any]]
+    ) -> Answer:
+        """Combine model prose with code-derived facts."""
+        has_rows = bool(rows)
+        if model_answer.suggested_visual == "none" or not has_rows:
+            map_spec = MapSpec(
+                status="unavailable",
+                kind="none",
+                reason=(
+                    "No rows to display."
+                    if not has_rows
+                    else "No visual suits this answer."
+                ),
+            )
+        else:
+            map_spec = MapSpec(
+                status="ready",
+                kind=model_answer.suggested_visual,
+                label_field=model_answer.visual_label_field,
+                value_field=model_answer.visual_value_field,
+            )
+
+        return Answer(
+            text=model_answer.text,
+            fetches=records,
+            rows=rows[: fetches.MAX_ROWS],
+            survey_note=self._survey_note(),
+            map_spec=map_spec,
+            unanswerable_reason=model_answer.unanswerable_reason,
+        )
+
+    async def ask(self, question: str, history: list[dict[str, str]] | None = None) -> Answer:
+        """Answer one question, grounded in fetched rows."""
+        records: list[FetchRecord] = []
+        tools = self._build_tools(records)
+
+        task = question
+        if history:
+            prior = "\n".join(
+                f"{turn.get('role', 'user')}: {turn.get('content', '')}" for turn in history[-6:]
+            )
+            task = f"Earlier in this conversation:\n{prior}\n\nCurrent question: {question}"
+
+        message_history = await executor.gather(
+            self.model,
+            tools=list(tools),
+            system=QUERY_SYSTEM,
+            task=task,
+            tracker=self.tracker,
+            # Answering needs one or two fetches. A higher ceiling here just
+            # lets a confused turn spend money without improving the answer.
+            max_iterations=4,
+        )
+        model_answer = await executor.extract(
+            self.model,
+            _ModelAnswer,
+            history=message_history,
+            instruction=EXTRACT_INSTRUCTION,
+            tracker=self.tracker,
+        )
+
+        # Rows come from recorded execution, re-fetched from the tool messages'
+        # source of truth rather than from anything the model echoed back.
+        rows: list[dict[str, Any]] = []
+        for message in message_history:
+            content = getattr(message, "content", None)
+            if isinstance(content, str) and content.startswith("{'rows'"):
+                continue  # tool payloads are captured below via `records`
+        rows = self._collect_rows(message_history)
+
+        answer = self._assemble(model_answer, records, rows)
+        log.info(
+            "query.answered",
+            question=question[:120],
+            fetches=[record.fetch for record in records],
+            rows=len(answer.rows),
+            grounded=answer.is_grounded,
+            cost_usd=round(self.tracker.cost_usd, 5),
+        )
+        return answer
+
+    @staticmethod
+    def _collect_rows(message_history: list[Any]) -> list[dict[str, Any]]:
+        """Pull rows out of the tool messages in the history.
+
+        Read from ToolMessage payloads rather than from the model's own text, so
+        the table the interface renders is what the fetch actually returned.
+        """
+        import ast
+
+        collected: list[dict[str, Any]] = []
+        for message in message_history:
+            if getattr(message, "type", None) != "tool":
+                continue
+            content = message.content
+            if isinstance(content, dict):
+                payload = content
+            elif isinstance(content, str):
+                try:
+                    payload = ast.literal_eval(content)
+                except (ValueError, SyntaxError):
+                    continue
+            else:
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("rows"), list):
+                collected.extend(row for row in payload["rows"] if isinstance(row, dict))
+        return collected

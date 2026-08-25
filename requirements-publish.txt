@@ -1,0 +1,27 @@
+# ArcGIS Online publishing. Deliberately NOT in requirements.txt:
+#
+#   1. The arcgis package is very large (hundreds of MB with its transitive
+#      GDAL/arrow stack) and only the `publish` CLI command needs it.
+#   2. It pins GDAL-adjacent libraries that can conflict with the geopandas /
+#      pyogrio versions used for ETL. Installing it into a separate venv keeps
+#      collection reproducible even when Esri's pins move.
+#
+# Recommended: a second venv used only for publishing.
+#   python -m venv .venv-publish
+#   .venv-publish/bin/pip install -r requirements-publish.txt
+#   .venv-publish/bin/python main.py publish arcgis --layer outlets
+#
+# The publish step reads from PostGIS and writes to ArcGIS Online; it shares no
+# in-process state with the agent, so a separate interpreter costs nothing.
+
+arcgis>=2.4.0
+
+# Needed to read from PostGIS and shape the payload inside the publish venv.
+SQLAlchemy>=2.0.36
+GeoAlchemy2>=0.15.2
+psycopg[binary]>=3.2.3
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+typer>=0.15.1
+structlog>=24.4.0

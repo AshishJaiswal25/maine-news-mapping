@@ -1,0 +1,229 @@
+# Maine News Ecosystem Map
+
+An evidence-backed map of how information is produced, distributed, and consumed across Maine.
+
+The project catalogs traditional newsrooms alongside the informal channels many Maine towns actually rely on - town-manager mailing lists, Substack newsletters, tribal media, and the Facebook group that functions as a town's real information hub.
+The purpose is to show where information is abundant and where it is scarce, so municipalities, newsrooms, funders, researchers, and community organizations can act on something better than anecdote.
+
+Full scope, audiences, and the six data layers are in `Ecosystem mapping document.docx.pdf`.
+
+## Current state
+
+**Layer A (Local Producers of News) collection agent is implemented.**
+Layers B through F, the deterministic Census/FCC ETL, the read API, and the ArcGIS publish step are not yet built.
+
+| Area | State |
+| --- | --- |
+| Collection agent (discover, dedupe, enrich, human review) | Working |
+| ArcGIS Enterprise MCP client (geocoding, feature queries) | Wired, needs a portal to test against |
+| Cost accounting and per-run spend ceiling | Working |
+| Persistence | JSONL file store; PostGIS schema drafted but parked |
+| Layers B-F, ETL connectors, read API, publish step | Not started |
+
+## Architecture
+
+```
+                    ┌─────────────────────────────────────────┐
+                    │  LangGraph collection graph             │
+  scope ──────────► │                                         │
+  "Washington       │  plan → discover → dedupe               │
+   County, Maine"   │            ▲          │ fan out         │
+                    │            │          ▼                 │
+                    │            │      enrich_one (parallel) │
+                    │            │          │                 │
+                    │            └── sweep_gate               │
+                    │                       │                 │
+                    │              review (interrupt) ────────┼──► human
+                    │                       │                 │
+                    │                   finalize              │
+                    └───────┬───────────────────────┬─────────┘
+                            │                       │
+              Claude Opus 5 │                       │ ArcGIS Enterprise
+              + web search  │                       │ MCP catalog
+              + web fetch   │                       │ (geocode, query_data)
+                            ▼                       ▼
+                     Anthropic API           Esri Enterprise
+```
+
+Four decisions shape everything else.
+
+**Municipality is the join key.**
+Every layer resolves to a 10-digit Census county-subdivision GEOID - roughly 490 Maine towns, cities, plantations, and unorganized territories.
+Source data is loaded at its native resolution and apportioned through crosswalk tables, never by a lossy centroid-in-polygon guess.
+Counties are too coarse to show a news desert; census tracts do not align with the selectboards and school boards the project is actually about.
+
+**The agent never writes to the registry.**
+Discovery stages candidates and stops at a human review step.
+This is the step most prone to confident errors - defunct papers whose sites are still up, aggregators misread as newsrooms, one outlet found under four names - and a bad row propagates into every map built on top of it.
+
+**Nothing an LLM asserts is trusted silently.**
+Every extracted field carries evidence: a source URL, a verbatim excerpt, a confidence score, and the model that produced it.
+That excerpt is what gets shown to a newsroom that disputes what the map says about them.
+
+**Esri's tools are consumed, not rebuilt.**
+ArcGIS Enterprise ships an MCP catalog exposing `query_data`, `find_address_candidates`, `reverse_geocode`, and `describe_layer`.
+The agent consumes those over MCP instead of us maintaining a geocoder and a spatial query API.
+
+## Stack
+
+| Concern | Choice | Why |
+| --- | --- | --- |
+| Orchestration | LangGraph (library mode) | Durable `interrupt()` makes human review a resumable step, not a blocking prompt |
+| Model | Claude Opus 5, adaptive thinking | Set via `MNEM_LLM_MODEL`; effort via `MNEM_LLM_EFFORT` |
+| Search / fetch | Anthropic server-side tools | Run on Anthropic's infrastructure; nothing for us to execute |
+| Geospatial | ArcGIS Enterprise MCP catalog | Already exists on the platform |
+| Publishing target | ArcGIS Enterprise hosted feature layers | Not yet implemented |
+| Store | PostGIS (source of truth), JSONL for now | See "Persistence" below |
+
+## Setup
+
+Requires Python 3.12 or newer.
+The floor is 3.12 because numpy's type stubs use 3.12+ syntax.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt   # or requirements.txt for runtime only
+
+cp .env.example .env
+$EDITOR .env                                     # set ANTHROPIC_API_KEY at minimum
+
+.venv/bin/python main.py doctor                  # reports what is and is not usable
+```
+
+`doctor` exits non-zero on blocking problems and prints warnings for degraded capabilities, so it is safe to run in CI.
+
+### Dependency files
+
+Three, deliberately.
+
+- `requirements.txt` - runtime.
+- `requirements-dev.txt` - tests, lint, types.
+- `requirements-publish.txt` - the `arcgis` package, kept separate. It is very large and pins GDAL-adjacent libraries that can conflict with the geopandas and pyogrio versions used for ETL. Install it into a second virtualenv; the publish step shares no in-process state with the agent, so a separate interpreter costs nothing.
+
+### Configuration
+
+Every setting is read in one place, `src/utils/config.py`, and no other module touches `os.environ`.
+See `.env.example` for the full annotated list.
+
+The ones that matter most:
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | - | Required. `langchain-anthropic` reads the environment and does **not** fall back to an `ant auth login` profile the way the raw SDK does |
+| `MNEM_RUN_COST_CEILING_USD` | `5.00` | Hard per-run ceiling. The graph aborts and still persists partial results |
+| `MNEM_CONTACT_EMAIL` | - | Sent as `User-Agent` when fetching third-party sites. Set it before any real sweep; local newsrooms are small operations and anonymous crawling of their sites is not acceptable |
+| `MNEM_ARCGIS_PORTAL_URL` | - | No default, so a misconfigured run fails loudly rather than writing into someone else's portal |
+| `MNEM_ARCGIS_MCP_URL` | - | Normally `https://<host>/server/platform/mcp` |
+
+Sweeps run without ArcGIS configured.
+Town names are simply left unresolved and the run reports the capability it went without, rather than crashing partway through a sweep that has already spent budget.
+
+## Usage
+
+```bash
+# Run a sweep. Stops for review; nothing is promoted automatically.
+.venv/bin/python main.py discover "Washington County, Maine"
+.venv/bin/python main.py discover "tribal media across Maine" --target 8 --sweeps 1
+
+# Review staged candidates
+.venv/bin/python main.py pending                 # list, no prompts
+.venv/bin/python main.py review --reviewer "your name"
+
+# What has this cost so far
+.venv/bin/python main.py runs
+```
+
+`scope` is free text and goes into the prompt verbatim, so it can be a county, a theme, or an explicit town list.
+
+`--auto-approve` exists for dry runs only.
+Candidates promoted that way are recorded as machine-approved so they stay distinguishable from human-reviewed rows.
+
+## Layout
+
+Follows the project's standard AI-agent structure, with four additions noted below.
+
+```
+src/
+  agent/        collection graph
+    agent.py        EcosystemAgent - the public facade
+    graph.py        StateGraph wiring
+    nodes.py        node implementations and routing
+    executor.py     tool loop + structured extraction
+    state.py        graph state channels
+    schemas.py      structured-output contracts
+    repository.py   persistence boundary (protocol + in-memory/JSONL)
+    memory.py       cross-sweep dedupe
+  tools/          agent tools
+    search.py       Anthropic server-side web search / fetch
+    arcgis_mcp.py   ArcGIS Enterprise MCP catalog client
+  models/         LLM clients (not ORM models)
+    llm_client.py   client construction + cost accounting
+    embeddings.py   deliberately unimplemented; see the module docstring
+  prompts/
+    system_prompts.py   stable, cacheable instructions
+    agent_prompts.py    per-run task messages
+  utils/          config, logging
+  db/             PARKED - drafted PostGIS schema, not wired up
+  vocab.py        controlled vocabularies, single source of truth
+tests/
+data/             collection_state.jsonl lives here
+logs/             mnem.log - JSON audit trail, one line per event
+main.py           CLI entry point
+```
+
+Additions to the standard structure, and why:
+
+- `src/db/` - `src/models/` is taken by LLM clients per the convention, so ORM tables need their own home.
+- `src/vocab.py` - the controlled vocabularies are domain, not storage. Keeping them framework-free lets the agent, API, and MCP server share one definition without importing SQLAlchemy.
+- `src/sources/` and `src/publish/` - not yet created; deterministic ETL connectors and the ArcGIS publish step will land there.
+
+## Persistence
+
+The PostGIS schema in `src/db/models.py` is a **draft and is not wired up**.
+The project targets an existing PostGIS deployment whose real schema has not been reconciled with it yet.
+
+Until then the agent reaches storage through `src.agent.repository.Repository`, a nine-method protocol covering dedupe keys, run bookkeeping, staged candidates, and review decisions.
+Two implementations ship: `InMemoryRepository` for tests and `JsonlRepository` for local runs.
+
+The JSONL store is append-only and replayed on load.
+Append-only rather than rewrite-in-place because it doubles as an audit trail of what the agent proposed and what a human decided, which is worth having while the schema is still moving.
+A truncated final line from a hard kill is skipped rather than treated as fatal.
+
+Adding a `PostgresRepository` implementing the same protocol requires no changes to the graph, the CLI, or the tests.
+
+## Prompt caching
+
+Two conventions in the code exist only to protect cache hits across a sweep, and both are easy to break by accident.
+
+Requests render as `tools` → `system` → `messages`, so anything earlier in that order invalidates everything after it.
+
+1. `src/prompts/system_prompts.py` holds only stable text. Run-specific content - town lists, scope, retrieved pages - goes in `agent_prompts.py`.
+2. Tool definitions are built deterministically and sorted by name in `ToolBundle.all_tools`. A tool list that varies between calls silently destroys the cache prefix.
+
+There is a test pinning both.
+
+## Development
+
+```bash
+.venv/bin/python -m pytest        # 79 tests, no network, no API cost
+.venv/bin/ruff check .
+.venv/bin/ruff format .
+.venv/bin/mypy src main.py
+```
+
+The suite runs entirely offline.
+Node functions that would call the API are exercised through their routing logic and injected fakes.
+`conftest.py` sets a dummy key and blanks the ArcGIS variables before any `src` import, since `Settings` is built at import time.
+
+Two markers are registered for tests that need more: `db` for a live PostGIS instance and `llm` for a real billable API call.
+Nothing currently uses either.
+
+## Known gaps
+
+Worth being explicit about, since several are load-bearing for later layers.
+
+- **Municipality resolution is not implemented.** `CoverageClaim.municipality_geoid` is always null. Resolving a town name to a GEOID needs either the published municipal boundary layer in ArcGIS Enterprise (via `query_data`) or the parked PostGIS schema.
+- **Fuzzy dedupe is conservative.** It matches on registrable domain and normalized name only. "The Ellsworth American" and "Ellsworth American Inc." collide correctly; a rebranded outlet will not. False merges are much more costly than duplicates a reviewer rejects, so this errs toward letting duplicates through to review.
+- **Cost figures are estimates.** The pricing table in `llm_client.py` is a static snapshot; the Anthropic Console is authoritative. Unknown model ids are billed at the most expensive tier, so an unrecognized model stops a run early rather than overspending.
+- **`status` needs the Postgres checkpointer to be useful.** The default in-memory checkpointer does not survive the process, so cross-process inspection of a paused run requires wiring `postgres_checkpointer()` in `src/agent/graph.py`.
+- **Political orientation is in the vocabulary but not collected.** The brief lists it as a Layer A field. It is the most contestable field in the schema and needs a documented methodology before an agent populates it.
