@@ -30,10 +30,14 @@ class ModelPricing:
 
     input_per_mtok: float
     output_per_mtok: float
+    # Set where a model's cache-read rate departs from the usual tenth.
+    cache_read_override: float | None = None
 
     @property
     def cache_read_per_mtok(self) -> float:
         """Cache reads bill at roughly a tenth of the input rate."""
+        if self.cache_read_override is not None:
+            return self.cache_read_override
         return self.input_per_mtok * 0.1
 
     @property
@@ -46,6 +50,8 @@ class ModelPricing:
 # estimates; the authoritative figure is the Anthropic Console.
 PRICING: dict[str, ModelPricing] = {
     "claude-fable-5": ModelPricing(10.00, 50.00),
+    "claude-opus-5-5": ModelPricing(4.00, 20.00, cache_read_override=0.20),
+    "claude-sonnet-5-5": ModelPricing(2.00, 10.00, cache_read_override=0.20),
     "claude-opus-5": ModelPricing(5.00, 25.00),
     "claude-opus-4-8": ModelPricing(5.00, 25.00),
     "claude-opus-4-7": ModelPricing(5.00, 25.00),

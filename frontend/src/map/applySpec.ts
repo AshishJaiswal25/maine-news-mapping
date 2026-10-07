@@ -1,0 +1,139 @@
+/**
+ * MapSpec to ArcGIS renderer.
+ *
+ * Every answer is a renderer swap, not a data reload. The layer holds 529
+ * static polygons and their identities; what changes between messages is only
+ * how they are symbolized. That is why nothing here touches the layer's
+ * features, and why an answer costs a few kilobytes rather than 400.
+ *
+ * The mechanism is a unique-value renderer keyed on `geoid`. Maine has 529
+ * subdivisions, so an exhaustive per-feature symbol list is small, and it lets
+ * a single renderer express both the coverage state (fill) and whether a place
+ * has a municipal government (outline) without a second layer.
+ *
+ * Returns plain objects. The SDK autocasts them on assignment, so this file
+ * imports nothing from ArcGIS and is testable in a plain Node process.
+ */
+
+import type { MapSpec, Municipality, SurveyNote } from "../api/types";
+import { rollUpToCounties } from "./aggregate";
+import {
+  type Symbol,
+  countySymbolFor,
+  coverageFor,
+  gradedSymbolFor,
+  isGoverned,
+  symbolFor,
+} from "./stateColouring";
+
+export interface UniqueValueInfo {
+  value: string;
+  symbol: Symbol;
+}
+
+export interface UniqueValueRendererSpec {
+  type: "unique-value";
+  field: string;
+  defaultSymbol: Symbol;
+  uniqueValueInfos: UniqueValueInfo[];
+}
+
+/**
+ * Build the renderer for one answer.
+ *
+ * The default symbol is "not surveyed" on purpose: any municipality the answer
+ * says nothing about must fall through to "we have not looked here", never to
+ * a neutral or empty fill that could be read as an absence of news.
+ */
+export function rendererFor(
+  spec: MapSpec,
+  municipalities: Municipality[],
+  note: SurveyNote,
+): UniqueValueRendererSpec {
+  const values = spec.layer?.values ?? {};
+  const breaks = spec.renderer?.breaks ?? [];
+  const graded = spec.kind === "choropleth" && breaks.length > 0;
+  const quiet = spec.renderer?.zero_style === "quiet";
+
+  const uniqueValueInfos: UniqueValueInfo[] = [];
+
+  for (const municipality of municipalities) {
+    const governed = isGoverned(municipality.muni_type);
+    const coverage = coverageFor(municipality.geoid, values, note.completeness);
+
+    // Towns we have nothing to say about are left to the default symbol, which
+    // keeps the renderer small and makes the fall-through explicit.
+    if (coverage === "not_surveyed" && governed) continue;
+
+    const symbol =
+      graded && coverage === "covered"
+        ? gradedSymbolFor(values[municipality.geoid] ?? 0, breaks, governed)
+        : symbolFor(coverage, governed, quiet);
+
+    uniqueValueInfos.push({ value: municipality.geoid, symbol });
+  }
+
+  return {
+    type: "unique-value",
+    field: "geoid",
+    defaultSymbol: symbolFor("not_surveyed", true),
+    uniqueValueInfos,
+  };
+}
+
+/**
+ * Build the renderer for the county view.
+ *
+ * Town values are summed into their counties first. A county nobody surveyed
+ * falls through to the default "not surveyed" symbol, exactly as an unsurveyed
+ * town does; a county surveyed only in part keeps its value but gains an amber
+ * outline, so the coarser view never claims more completeness than the finer
+ * one supports.
+ */
+export function countyRendererFor(
+  spec: MapSpec,
+  municipalities: Municipality[],
+  note: SurveyNote,
+): UniqueValueRendererSpec {
+  // A source that computed its own county values is trusted over a town sum:
+  // a story about two towns in one county is one county story, not two.
+  const direct = spec.layer?.county_values;
+  const rollup = direct
+    ? { values: direct, partial: new Set<string>() }
+    : rollUpToCounties(spec.layer?.values ?? {}, municipalities, note);
+  const breaks = (direct ? spec.renderer?.county_breaks : undefined) ?? spec.renderer?.breaks ?? [];
+
+  const uniqueValueInfos: UniqueValueInfo[] = Object.entries(rollup.values).map(
+    ([county, value]) => ({
+      value: county,
+      symbol: countySymbolFor(
+        value > 0 ? "covered" : "none_found",
+        value,
+        breaks,
+        rollup.partial.has(county),
+        spec.renderer?.zero_style === "quiet",
+      ),
+    }),
+  );
+
+  return {
+    type: "unique-value",
+    field: "geoid",
+    defaultSymbol: countySymbolFor("not_surveyed", 0, breaks, false),
+    uniqueValueInfos,
+  };
+}
+
+/**
+ * Whether this answer has anything to draw.
+ *
+ * A spec marked ready but carrying no values would render as a uniformly
+ * unsurveyed state - honest, but indistinguishable from an error. The caller
+ * shows `spec.reason` instead, which is why that field is required whenever a
+ * spec is unavailable.
+ */
+export function hasMapContent(spec: MapSpec): boolean {
+  if (spec.status !== "ready") return false;
+  if (spec.kind !== "choropleth" && spec.kind !== "points") return false;
+  return Object.keys(spec.layer?.values ?? {}).length > 0;
+}

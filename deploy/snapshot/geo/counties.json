@@ -1,0 +1,146 @@
+[
+  {
+    "full_name": "Androscoggin County",
+    "geoid": "23001",
+    "land_area_m2": 1212001620,
+    "latitude": 44.1676811,
+    "longitude": -70.2074347,
+    "name": "Androscoggin",
+    "water_area_m2": 75535489
+  },
+  {
+    "full_name": "Aroostook County",
+    "geoid": "23003",
+    "land_area_m2": 17278380119,
+    "latitude": 46.7091929,
+    "longitude": -68.6124095,
+    "name": "Aroostook",
+    "water_area_m2": 404860901
+  },
+  {
+    "full_name": "Cumberland County",
+    "geoid": "23005",
+    "land_area_m2": 2165829168,
+    "latitude": 43.8083479,
+    "longitude": -70.3303753,
+    "name": "Cumberland",
+    "water_area_m2": 987382741
+  },
+  {
+    "full_name": "Franklin County",
+    "geoid": "23007",
+    "land_area_m2": 4395228208,
+    "latitude": 44.9767238,
+    "longitude": -70.4149354,
+    "name": "Franklin",
+    "water_area_m2": 121283102
+  },
+  {
+    "full_name": "Hancock County",
+    "geoid": "23009",
+    "land_area_m2": 4110787360,
+    "latitude": 44.5634582,
+    "longitude": -68.3770832,
+    "name": "Hancock",
+    "water_area_m2": 1962551727
+  },
+  {
+    "full_name": "Kennebec County",
+    "geoid": "23011",
+    "land_area_m2": 2246831958,
+    "latitude": 44.4170119,
+    "longitude": -69.7657639,
+    "name": "Kennebec",
+    "water_area_m2": 216698663
+  },
+  {
+    "full_name": "Knox County",
+    "geoid": "23013",
+    "land_area_m2": 945092550,
+    "latitude": 44.0420446,
+    "longitude": -69.0385145,
+    "name": "Knox",
+    "water_area_m2": 1987486434
+  },
+  {
+    "full_name": "Lincoln County",
+    "geoid": "23015",
+    "land_area_m2": 1180688978,
+    "latitude": 43.9947814,
+    "longitude": -69.5136244,
+    "name": "Lincoln",
+    "water_area_m2": 631299418
+  },
+  {
+    "full_name": "Oxford County",
+    "geoid": "23017",
+    "land_area_m2": 5379296130,
+    "latitude": 44.4946054,
+    "longitude": -70.7339336,
+    "name": "Oxford",
+    "water_area_m2": 255883189
+  },
+  {
+    "full_name": "Penobscot County",
+    "geoid": "23019",
+    "land_area_m2": 8798303530,
+    "latitude": 45.4109866,
+    "longitude": -68.6676348,
+    "name": "Penobscot",
+    "water_area_m2": 414379042
+  },
+  {
+    "full_name": "Piscataquis County",
+    "geoid": "23021",
+    "land_area_m2": 10258545844,
+    "latitude": 45.9156393,
+    "longitude": -69.1022311,
+    "name": "Piscataquis",
+    "water_area_m2": 1080517305
+  },
+  {
+    "full_name": "Sagadahoc County",
+    "geoid": "23023",
+    "land_area_m2": 657801813,
+    "latitude": 43.9169179,
+    "longitude": -69.8445218,
+    "name": "Sagadahoc",
+    "water_area_m2": 300571237
+  },
+  {
+    "full_name": "Somerset County",
+    "geoid": "23025",
+    "land_area_m2": 10163862529,
+    "latitude": 45.5036458,
+    "longitude": -69.9561096,
+    "name": "Somerset",
+    "water_area_m2": 437891936
+  },
+  {
+    "full_name": "Waldo County",
+    "geoid": "23027",
+    "land_area_m2": 1891279814,
+    "latitude": 44.4750229,
+    "longitude": -69.1174292,
+    "name": "Waldo",
+    "water_area_m2": 347573342
+  },
+  {
+    "full_name": "Washington County",
+    "geoid": "23029",
+    "land_area_m2": 6637430048,
+    "latitude": 44.9670088,
+    "longitude": -67.6093542,
+    "name": "Washington",
+    "water_area_m2": 1799648485
+  },
+  {
+    "full_name": "York County",
+    "geoid": "23031",
+    "land_area_m2": 2567179253,
+    "latitude": 43.4288523,
+    "longitude": -70.6737777,
+    "name": "York",
+    "water_area_m2": 721359674
+  }
+]

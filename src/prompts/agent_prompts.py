@@ -8,8 +8,12 @@ caching work across a sweep of hundreds of outlets.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-from src.agent.schemas import DiscoveredOutlet
+# Annotation-only. A runtime import here closes a cycle - src.agent imports
+# src.prompts - so importing src.prompts before src.agent used to fail.
+if TYPE_CHECKING:
+    from src.agent.schemas import DiscoveredOutlet
 
 
 def discovery_task(

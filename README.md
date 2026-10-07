@@ -18,7 +18,7 @@ Layers B through F, the deterministic Census/FCC ETL, the read API, and the ArcG
 | Municipal geography (529 subdivisions, name to GEOID) | Working |
 | Read-side query layer | Working, no data to answer from yet |
 | render_map contract | Defined and tested |
-| ArcGIS Enterprise MCP client (geocoding, feature queries) | Wired, needs a portal to test against |
+| ArcGIS Online REST client (geocoding, feature queries) | Wired, needs a credential to test against |
 | Cost accounting and per-run spend ceiling | Working |
 | Persistence | JSONL file store; PostGIS schema drafted but parked |
 | Desert and resilience scores | Blocked on a methodology decision, see `docs/question-desert-score-methodology.md` |
@@ -47,11 +47,11 @@ That is the next gate, and it needs a small API budget.
                     │                   finalize              │
                     └───────┬───────────────────────┬─────────┘
                             │                       │
-              Claude Opus 5 │                       │ ArcGIS Enterprise
-              + web search  │                       │ MCP catalog
-              + web fetch   │                       │ (geocode, query_data)
+              Claude Opus 5 │                       │ ArcGIS Online
+              + web search  │                       │ REST API
+              + web fetch   │                       │ (geocode, query)
                             ▼                       ▼
-                     Anthropic API           Esri Enterprise
+                     Anthropic API            ArcGIS Online
 ```
 
 Four decisions shape everything else.
@@ -69,9 +69,12 @@ This is the step most prone to confident errors - defunct papers whose sites are
 Every extracted field carries evidence: a source URL, a verbatim excerpt, a confidence score, and the model that produced it.
 That excerpt is what gets shown to a newsroom that disputes what the map says about them.
 
-**Esri's tools are consumed, not rebuilt.**
-ArcGIS Enterprise ships an MCP catalog exposing `query_data`, `find_address_candidates`, `reverse_geocode`, and `describe_layer`.
-The agent consumes those over MCP instead of us maintaining a geocoder and a spatial query API.
+**Esri's services are consumed, not rebuilt.**
+The agent geocodes and queries hosted layers through the ArcGIS REST API rather than us maintaining a geocoder and a spatial query API.
+
+The tool names given to the model - `query_data`, `describe_layer`, `find_address_candidates`, `search_portal_content` - are those of the ArcGIS Enterprise MCP catalog this project first targeted.
+They were kept when the project moved to ArcGIS Online, which publishes no equivalent MCP catalog over an organisation's own items.
+The abstraction boundary here is the tool name set, not the client class, so swapping the backend left the prompts, the per-node allowlists, and every graph node untouched.
 
 ## Stack
 
@@ -80,8 +83,8 @@ The agent consumes those over MCP instead of us maintaining a geocoder and a spa
 | Orchestration | LangGraph (library mode) | Durable `interrupt()` makes human review a resumable step, not a blocking prompt |
 | Model | Claude Opus 5, adaptive thinking | Set via `MNEM_LLM_MODEL`; effort via `MNEM_LLM_EFFORT` |
 | Search / fetch | Anthropic server-side tools | Run on Anthropic's infrastructure; nothing for us to execute |
-| Geospatial | ArcGIS Enterprise MCP catalog | Already exists on the platform |
-| Publishing target | ArcGIS Enterprise hosted feature layers | Not yet implemented |
+| Geospatial | ArcGIS Online REST API | Institutional org, already licensed |
+| Publishing target | ArcGIS Online hosted feature layers | Not yet implemented |
 | Store | PostGIS (source of truth), JSONL for now | See "Persistence" below |
 
 ## Setup
@@ -121,11 +124,13 @@ The ones that matter most:
 | `ANTHROPIC_API_KEY` | - | Required. `langchain-anthropic` reads the environment and does **not** fall back to an `ant auth login` profile the way the raw SDK does |
 | `MNEM_RUN_COST_CEILING_USD` | `5.00` | Hard per-run ceiling. The graph aborts and still persists partial results |
 | `MNEM_CONTACT_EMAIL` | - | Sent as `User-Agent` when fetching third-party sites. Set it before any real sweep; local newsrooms are small operations and anonymous crawling of their sites is not acceptable |
-| `MNEM_ARCGIS_PORTAL_URL` | - | No default, so a misconfigured run fails loudly rather than writing into someone else's portal |
-| `MNEM_ARCGIS_MCP_URL` | - | Normally `https://<host>/server/platform/mcp` |
+| `MNEM_ARCGIS_API_KEY` | - | Either this **or** the client id/secret pair. Both work unattended; an interactive OAuth sign-in does not |
+| `MNEM_ARCGIS_CLIENT_ID` / `_SECRET` | - | App credentials, for organisations that do not issue API keys |
+| `MNEM_ARCGIS_FEATURE_SERVICES` | `{}` | JSON map of layer key to service URL. The model passes a key from this map and never a URL of its own, so an unknown key fails loudly instead of reaching an unrelated service |
 
 Sweeps run without ArcGIS configured.
-Town names are simply left unresolved and the run reports the capability it went without, rather than crashing partway through a sweep that has already spent budget.
+Addresses are simply left ungeocoded and the run reports the capability it went without, rather than crashing partway through a sweep that has already spent budget.
+Geocoding and layer queries degrade independently, so an organisation with a credential but no configured layers still geocodes.
 
 ## Usage
 
@@ -148,6 +153,61 @@ Town names are simply left unresolved and the run reports the capability it went
 
 `scope` is free text and goes into the prompt verbatim, so it can be a county, a theme, or an explicit town list.
 
+### Reading outlets from ArcGIS instead
+
+The read side has two implementations of one four-method protocol, so the fetches, the query agent, and the API are identical either way.
+
+```bash
+.venv/bin/python main.py arcgis inspect        # what is actually in the layers
+```
+
+That reports each configured layer's fields, types, row count, and a sample row.
+It asks the layers to describe themselves rather than assuming a schema, which is what turns "we do not know what is in there" into the field map.
+
+Then set `MNEM_ARCGIS_FIELD_MAP` to map those column names onto ours, and `MNEM_READ_SOURCE=arcgis`.
+
+Two things a read of someone else's layer cannot know, and does not pretend to.
+Rows were not staged through our human review step, so they are attributed to the source layer rather than to a reviewer.
+And there are no collection runs behind them, so what the layer covers must be declared in `MNEM_ARCGIS_COVERAGE_SCOPE`; left unset, every answer reports coverage as unknown rather than inferring a scope from which rows happen to exist.
+
+### The map interface
+
+Two processes, in two terminals.
+
+```bash
+.venv/bin/python main.py serve            # read API on :8000
+
+cd frontend && npm install && npm run dev  # interface on :5173
+```
+
+Chat on the left, a persistent map on the right that redraws with each answer.
+Every answer that has something to draw keeps its own map spec, so a message can be restored from the transcript without re-asking - questions are billable and scrolling back must not be.
+
+Geometry crosses the wire once. The browser loads all 529 boundaries on first paint and each subsequent answer sends only GEOID-to-value pairs, so a message costs a few kilobytes rather than 400.
+Answers are rendered by swapping the layer's renderer rather than reloading its features, which is why switching between them is instant and the view's zoom and centre survive.
+
+### The news map
+
+The interface opens on a second mode, **News map**: every story Media Cloud indexed from Maine outlets in the last seven days, geotagged by Claude.
+
+```bash
+.venv/bin/python main.py news run                 # ingest, fetch article text, dedup (free)
+.venv/bin/python main.py news geotag --sample 20  # tag a few directly; check quality and cost
+.venv/bin/python main.py news geotag              # tag the rest in one Message Batch (half price)
+.venv/bin/python main.py news status              # counts, and what needs a human look
+```
+
+- **Ingest** pulls the "Maine, United States - State & Local" collection for the window, skipping the New Hampshire papers Media Cloud files there.
+- **Text**: Media Cloud withholds article text from ordinary keys, so each URL is fetched and extracted with trafilatura - robots.txt honoured, one request per domain at a time. Paywalled or blocked pages are recorded as such and geotagged from the headline, and the interface labels them. Once Media Cloud grants text access, set `MNEM_MEDIACLOUD_TEXT_ACCESS=true` and ingest stores its text instead.
+- **Dedup** merges copies of one story (same URL, same or near-identical headline, near-identical body), keeping every outlet that ran it.
+- **Geotag** asks Claude (`MNEM_NEWS_GEOTAG_MODEL`, default Opus 5.5) which Maine places each story is about, as primary subject or passing mention, with a quote as evidence. The gazetteer checks every name against the Census subdivisions, county included; anything it rejects is kept for review, never mapped. A pre-run estimate is checked against `MNEM_NEWS_GEOTAG_COST_CEILING_USD`.
+
+Two views: **Written about** counts each distinct story once at the places it is about; **Published from** counts each outlet's copy at the outlet's home town (`src/news/outlets.py`, where unverified home towns are flagged). Click a place for the stories behind its count.
+Counts describe Media Cloud's index, not every newsroom in Maine - the banner says so.
+
+The basemap is OpenStreetMap, which needs no credential.
+Switching to an Esri basemap is one line once an API key exists.
+
 `--auto-approve` exists for dry runs only.
 Candidates promoted that way are recorded as machine-approved so they stay distinguishable from human-reviewed rows.
 
@@ -167,8 +227,8 @@ src/
     repository.py   persistence boundary (protocol + in-memory/JSONL)
     memory.py       cross-sweep dedupe
   tools/          agent tools
-    search.py       Anthropic server-side web search / fetch
-    arcgis_mcp.py   ArcGIS Enterprise MCP catalog client
+    search.py         Anthropic server-side web search / fetch
+    arcgis_online.py  ArcGIS Online REST client
   geo/            municipal geography - the join key everything resolves to
     tiger.py        Census TIGERweb fetch, deterministic
     gazetteer.py    town name -> GEOID, refuses to guess when ambiguous
@@ -179,9 +239,13 @@ src/
   prompts/
     system_prompts.py   stable, cacheable instructions
     agent_prompts.py    per-run task messages
+  api/            HTTP layer over the query agent - routes only, no domain logic
   utils/          config, logging
   db/             PARKED - drafted PostGIS schema, not wired up
   vocab.py        controlled vocabularies, single source of truth
+frontend/         React + TypeScript + Vite, ArcGIS Maps SDK
+  src/map/          stateColouring.ts is the three-state rule, unit tested
+  src/chat/         conversation, each answer keeping its own map spec
 tests/
 data/             collection_state.jsonl lives here
 logs/             mnem.log - JSON audit trail, one line per event
@@ -222,7 +286,7 @@ There is a test pinning both.
 ## Development
 
 ```bash
-.venv/bin/python -m pytest        # 79 tests, no network, no API cost
+.venv/bin/python -m pytest        # 151 tests, no network, no API cost
 .venv/bin/ruff check .
 .venv/bin/ruff format .
 .venv/bin/mypy src main.py

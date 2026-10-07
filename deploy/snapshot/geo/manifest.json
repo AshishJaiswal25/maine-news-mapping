@@ -1,0 +1,9 @@
+{
+  "vintage": "current",
+  "fetched_at": "2026-09-18T11:00:30.092420Z",
+  "municipality_count": 529,
+  "geometry_count": 529,
+  "county_count": 16,
+  "simplify_offset": 0.001,
+  "source": "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Places_CouSub_ConCity_SubMCD/MapServer"
+}

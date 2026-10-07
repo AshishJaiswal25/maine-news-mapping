@@ -24,6 +24,8 @@ logs/*
 data/raw/
 data/cache/
 data/geo/
+# News window: holds publishers' article text, which is never committed or republished.
+data/news/
 *.zip
 *.shp
 *.shx
@@ -35,3 +37,16 @@ data/geo/
 .vscode/
 .idea/
 .DS_Store
+
+# Frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+.vercel
+dist/
+.vite/
+
+# The deploy snapshot is committed on purpose: it is what Render builds from,
+# and `news snapshot` guarantees it carries no article text.
+!deploy/snapshot/
+!deploy/snapshot/**

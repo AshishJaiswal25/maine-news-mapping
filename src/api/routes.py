@@ -1,0 +1,262 @@
+"""Routes.
+
+Four endpoints, deliberately. Anything the interface needs beyond these is a
+sign that logic is leaking out of ``src/query`` and into the transport.
+
+    POST /ask             ask one question, get a grounded answer
+    GET  /boundaries      the 529 municipal polygons, once
+    GET  /municipalities  the 529 attribute rows, once
+    GET  /health          liveness
+    GET  /news/summary    the news window: counts, caveats, what needs review
+    GET  /news/coverage   per-town and per-county story counts for one view
+    GET  /news/stories    the stories behind one place's count
+    GET  /news/network    the outlet-to-place coverage graph
+
+The two geography endpoints are separate because their payloads differ by an
+order of magnitude and the map needs both for different reasons: geometry to
+draw, attributes to label and to colour. ``boundaries.geojson`` carries only a
+GEOID per feature, so a map with no attribute rows cannot tell a town from an
+unorganized territory - which is a distinction the interface must render.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+
+from src.api.guard import AskRefusedError, client_key, guard
+from src.geo.store import GeoNotIngestedError, GeoStore
+from src.models.llm_client import BudgetExceededError
+from src.query.agent import QueryAgent
+from src.query.schemas import Answer, AskRequest
+from src.utils.config import settings
+from src.utils.logger import get_logger
+
+log = get_logger(__name__)
+
+router = APIRouter()
+
+
+@router.get("/health")
+async def health() -> dict[str, Any]:
+    """Liveness, plus whether the geography needed to draw anything is present."""
+    store = GeoStore()
+    return {"status": "ok", "geography_ingested": store.is_ingested()}
+
+
+def _spent(agent: QueryAgent | None) -> float:
+    """What a question cost so far; zero if the agent never got far enough to spend."""
+    tracker = getattr(agent, "tracker", None)
+    return float(getattr(tracker, "cost_usd", 0.0) or 0.0)
+
+
+@router.post("/ask", response_model=Answer)
+async def ask(request: AskRequest, http: Request) -> Answer:
+    """Answer one question from collected data.
+
+    A fresh ``QueryAgent`` per request, for two reasons. Its ``UsageTracker``
+    carries a spend ceiling, and a shared one would accumulate across every
+    caller until the whole service refused to answer. Its store replays the
+    collection log on construction, so a question asked after a review reflects
+    that decision rather than a snapshot taken at boot.
+    """
+    if not settings.ask_enabled:
+        raise HTTPException(
+            status_code=503, detail="Questions are switched off on this deployment."
+        )
+    try:
+        guard.check(
+            client_key(
+                http.headers.get("x-forwarded-for"), http.client.host if http.client else None
+            )
+        )
+    except AskRefusedError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+    agent: QueryAgent | None = None
+    try:
+        # Construction is inside the try on purpose. Building the agent reads
+        # the Anthropic key and raises if it is unset, and an exception raised
+        # outside a handler's try bypasses the CORS middleware - so the browser
+        # reports a CORS failure and the real cause never reaches the console.
+        agent = QueryAgent()
+        answer = await agent.ask(request.question, history=request.history)
+    except BudgetExceededError as exc:
+        guard.record(exc.spent)
+        # 429 rather than 500: the request was well-formed and the service is
+        # healthy, it has simply spent its allowance.
+        log.warning("api.budget_exceeded", spent=exc.spent)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "This request would exceed the configured spend ceiling "
+                f"(${exc.ceiling:.2f}). Raise MNEM_RUN_COST_CEILING_USD to continue."
+            ),
+        ) from exc
+    except RuntimeError as exc:
+        # Missing or rejected credentials. 503 rather than 500: the service is
+        # correctly built and simply not configured, and the detail says how.
+        # Ordered after BudgetExceededError, which subclasses RuntimeError and
+        # would otherwise be caught here and reported as a config problem.
+        log.error("api.not_configured", error=str(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        guard.record(_spent(agent))
+        log.exception("api.ask_failed", question=request.question[:120])
+        raise HTTPException(
+            status_code=502, detail=f"The question could not be answered: {exc}"
+        ) from exc
+
+    guard.record(_spent(agent))
+    return answer
+
+
+@router.get("/boundaries")
+async def boundaries() -> FileResponse:
+    """The municipal boundary set, as a GeoJSON FeatureCollection.
+
+    Served as a file rather than parsed and re-serialized: it is static, ~400 KB,
+    and the interface fetches it once per session. Letting the browser cache it
+    is the whole point - geometry must not travel per message.
+    """
+    store = GeoStore()
+    if not store.boundaries_path.exists():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No municipal boundary set has been ingested. Run `python main.py geo fetch`. "
+                "Until then nothing is mappable."
+            ),
+        )
+    return FileResponse(
+        store.boundaries_path,
+        media_type="application/geo+json",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/boundaries/county")
+async def county_boundaries() -> FileResponse:
+    """County boundaries, the coarser of the two map units.
+
+    A separate file rather than a query parameter on ``/boundaries`` so the
+    browser caches each independently: the interface loads whichever the reader
+    switches to, once, and never refetches either.
+    """
+    store = GeoStore()
+    if not store.county_boundaries_path.exists():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No county boundaries have been ingested. Run `python main.py geo fetch`, "
+                "which now fetches counties alongside municipalities."
+            ),
+        )
+    return FileResponse(
+        store.county_boundaries_path,
+        media_type="application/geo+json",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/counties")
+async def counties() -> dict[str, Any]:
+    """Attribute rows for Maine's 16 counties."""
+    store = GeoStore()
+    try:
+        rows = store.read_counties()
+    except GeoNotIngestedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"counties": [row.model_dump(mode="json") for row in rows]}
+
+
+@router.get("/municipalities")
+async def municipalities() -> dict[str, Any]:
+    """Attribute rows for all 529 subdivisions, plus their provenance.
+
+    The manifest rides along because a published number has to be traceable to
+    a TIGER vintage, and the interface is where that gets shown.
+    """
+    store = GeoStore()
+    try:
+        rows = store.read_municipalities()
+        manifest = store.read_manifest()
+    except GeoNotIngestedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return {
+        "manifest": manifest.model_dump(mode="json"),
+        "municipalities": [row.model_dump(mode="json") for row in rows],
+    }
+
+
+# --- news ---------------------------------------------------------------------
+
+
+def _news_store() -> Any:
+    from src.news.store import DEFAULT_NEWS_DB, NewsStore
+
+    if not DEFAULT_NEWS_DB.exists():
+        raise HTTPException(
+            status_code=503,
+            detail="No news window has been ingested. Run `python main.py news run`.",
+        )
+    return NewsStore()
+
+
+@router.get("/news/summary")
+async def news_summary() -> dict[str, Any]:
+    """Window, counts, and the review lists (unverified home towns, unresolved names)."""
+    from src.news import query
+
+    return query.summary(_news_store())
+
+
+@router.get("/news/coverage")
+async def news_coverage(
+    view: Literal["about", "published"] = "about",
+    include_mentioned: bool = False,
+) -> dict[str, Any]:
+    """Story counts per town and per county.
+
+    ``about`` counts distinct stories by the places Claude tagged; ``published``
+    counts outlet copies at each outlet's home town.
+    """
+    from src.news import query
+
+    try:
+        return query.coverage(_news_store(), view, include_mentioned=include_mentioned)
+    except GeoNotIngestedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/news/stories")
+async def news_stories(
+    geoid: str = Query(min_length=5, max_length=10, pattern=r"^\d+$"),
+    view: Literal["about", "published"] = "about",
+    include_mentioned: bool = False,
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> dict[str, Any]:
+    """The stories behind one town's or county's count."""
+    from src.news import query
+
+    return query.stories_for(
+        _news_store(), geoid, view, include_mentioned=include_mentioned, limit=limit
+    )
+
+
+@router.get("/news/network")
+async def news_network() -> dict[str, Any]:
+    """Outlets, places and the links between them, for the network view.
+
+    Unfiltered: every toggle in the interface filters this one payload, so
+    switching any of them is instant and never refetches.
+    """
+    from src.news import query
+
+    try:
+        return query.network(_news_store())
+    except GeoNotIngestedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc

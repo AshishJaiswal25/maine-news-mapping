@@ -1,0 +1,452 @@
+"""News pipeline: dedup rules, gazetteer verification of tags, and the two views.
+
+No network and no model calls. Geography is a small fixture set that includes
+the ambiguous Lincoln pair, because that is where a wrong tag is easiest.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.geo import Gazetteer
+from src.geo.schemas import Municipality
+from src.geo.tiger import _to_municipality
+from src.news import dedup, query
+from src.news.geotag import resolve_tags
+from src.news.outlets import is_maine_outlet, outlet_for
+from src.news.pipeline import story_row, window_for
+from src.news.store import NewsStore
+from src.prompts.geotag_prompts import geotag_system, geotag_user, output_schema
+
+
+def _row(geoid: str, basename: str, name: str, county: str, lsadc: str = "43") -> dict[str, Any]:
+    return {
+        "GEOID": geoid,
+        "BASENAME": basename,
+        "NAME": name,
+        "COUNTY": county,
+        "COUSUBCC": "T1",
+        "LSADC": lsadc,
+        "AREALAND": "1",
+        "AREAWATER": "0",
+        "INTPTLAT": "+44.8",
+        "INTPTLON": "-068.7",
+    }
+
+
+ROWS = [
+    _row("2301904000", "Bangor", "Bangor city", "019", "25"),
+    _row("2301906000", "Brewer", "Brewer city", "019", "25"),
+    _row("2301939475", "Lincoln", "Lincoln town", "019"),
+    _row("2301739422", "Lincoln", "Lincoln plantation", "017", "39"),
+    _row("2300560545", "Portland", "Portland city", "005", "25"),
+    _row("2302945000", "Machias", "Machias town", "029"),
+]
+
+
+@pytest.fixture
+def municipalities() -> list[Municipality]:
+    return [_to_municipality(row) for row in ROWS]
+
+
+@pytest.fixture
+def gazetteer(municipalities: list[Municipality]) -> Gazetteer:
+    return Gazetteer(municipalities)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> NewsStore:
+    return NewsStore(tmp_path / "news.db")
+
+
+def story(
+    sid: str,
+    title: str,
+    *,
+    domain: str = "bangordailynews.com",
+    url: str | None = None,
+    published: str = "2026-10-01",
+) -> dict[str, Any]:
+    url = url or f"https://{domain}/2026/10/01/{sid}/"
+    return {
+        "id": sid,
+        "url": url,
+        "url_key": dedup.url_key(url),
+        "domain": domain,
+        "title": title,
+        "published_at": published,
+        "language": "en",
+        "ingested_at": "2026-10-06T00:00:00+00:00",
+    }
+
+
+def groups_of(rows: list[tuple[str, str, str]]) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for sid, group, _ in rows:
+        out.setdefault(group, set()).add(sid)
+    return out
+
+
+# --- dedup -------------------------------------------------------------------
+
+
+def test_url_key_drops_tracking_and_www() -> None:
+    assert dedup.url_key("https://www.PressHerald.com/a/b/?utm_source=x&id=3#top") == dedup.url_key(
+        "http://pressherald.com/a/b?id=3"
+    )
+
+
+def test_same_url_merges() -> None:
+    rows = dedup.group_stories(
+        [
+            story("1", "Bangor council votes on budget", url="https://x.com/a?utm_source=rss"),
+            story("2", "Different headline entirely here", url="https://www.x.com/a"),
+        ]
+    )
+    assert len(groups_of(rows)) == 1
+    assert {reason for _, _, reason in rows} == {"canonical", "url"}
+
+
+def test_same_headline_across_outlets_merges_within_window() -> None:
+    rows = dedup.group_stories(
+        [
+            story("1", "Machias woman charged in fatal crash | Bangor Daily News"),
+            story("2", "Machias woman charged in fatal crash", domain="pressherald.com"),
+            story("3", "Machias woman charged in fatal crash", published="2026-09-20"),
+        ]
+    )
+    groups = groups_of(rows)
+    assert {"1", "2"} in groups.values()
+    assert {"3"} in groups.values()
+
+
+def test_short_recurring_headlines_do_not_merge() -> None:
+    rows = dedup.group_stories([story("1", "Obituaries"), story("2", "Obituaries")])
+    assert len(groups_of(rows)) == 2
+
+
+def test_placeholder_headlines_do_not_merge() -> None:
+    # Media Cloud records some sites' name as every page's title.
+    rows = dedup.group_stories(
+        [
+            story(
+                str(i), "The Lincoln County News", domain="lcnme.com", url=f"https://lcnme.com/{i}/"
+            )
+            for i in range(4)
+        ]
+    )
+    assert len(groups_of(rows)) == 4
+
+
+def test_near_identical_headlines_merge() -> None:
+    rows = dedup.group_stories(
+        [
+            story("1", "Brewer school board approves new contract for district teachers"),
+            story("2", "Brewer school board approves new contract for district's teachers"),
+        ]
+    )
+    assert len(groups_of(rows)) == 1
+
+
+def test_syndicated_body_with_new_headline_merges_on_text() -> None:
+    body = " ".join(
+        f"word{i} about the Bangor waterfront project and its budget" for i in range(60)
+    )
+    texts = {
+        "1": {"status": "ok", "text": body, "chars": len(body)},
+        "2": {"status": "ok", "text": body + " Staff writer contributed.", "chars": len(body) + 26},
+    }
+    rows = dedup.group_stories(
+        [
+            story("1", "Waterfront plan moves ahead"),
+            story("2", "Council backs riverfront redevelopment", domain="pressherald.com"),
+        ],
+        texts,
+    )
+    assert len(groups_of(rows)) == 1
+    # The copy with more clean text is the one the geotagger reads.
+    assert {group for _, group, _ in rows} == {"2"}
+
+
+def test_identical_paywall_stubs_do_not_merge() -> None:
+    stub = "Subscribe to continue reading. " * 40
+    texts = {sid: {"status": "short", "text": stub, "chars": len(stub)} for sid in ("1", "2")}
+    rows = dedup.group_stories(
+        [story("1", "Portland ferry schedule changes"), story("2", "Lincoln mill sale closes")],
+        texts,
+    )
+    assert len(groups_of(rows)) == 2
+
+
+# --- geotag verification ---------------------------------------------------------
+
+
+def test_resolve_tags_uses_county_to_split_ambiguous_names(gazetteer: Gazetteer) -> None:
+    tags, unresolved = resolve_tags(
+        {
+            "scope": "local",
+            "places": [
+                {"name": "Lincoln", "county": "Penobscot", "role": "primary", "evidence": "x"},
+                {"name": "Lincoln", "county": "Oxford", "role": "mentioned", "evidence": "y"},
+            ],
+            "counties": [],
+        },
+        gazetteer,
+        "g1",
+    )
+    assert {t["geoid"] for t in tags} == {"2301939475", "2301739422"}
+    assert unresolved == []
+
+
+def test_resolve_tags_rejects_wrong_county_and_unknown_names(gazetteer: Gazetteer) -> None:
+    tags, unresolved = resolve_tags(
+        {
+            "scope": "local",
+            "places": [
+                {"name": "Bangor", "county": "Cumberland", "role": "primary", "evidence": ""},
+                {"name": "Springfield", "county": "Penobscot", "role": "primary", "evidence": ""},
+            ],
+            "counties": [],
+        },
+        gazetteer,
+        "g1",
+    )
+    assert tags == []
+    assert [entry["why"] for entry in unresolved] == ["county_mismatch", "not_found"]
+
+
+def test_resolve_tags_keeps_primary_over_mentioned_and_maps_counties(gazetteer: Gazetteer) -> None:
+    tags, _ = resolve_tags(
+        {
+            "scope": "regional",
+            "places": [
+                {"name": "Bangor", "county": "Penobscot", "role": "mentioned", "evidence": "a"},
+                {
+                    "name": "Bangor",
+                    "county": "Penobscot County",
+                    "role": "primary",
+                    "evidence": "b",
+                },
+            ],
+            "counties": [{"county": "Washington", "role": "primary", "evidence": "c"}],
+        },
+        gazetteer,
+        "g1",
+    )
+    by_geoid = {t["geoid"]: t for t in tags}
+    assert by_geoid["2301904000"]["role"] == "primary"
+    assert by_geoid["23029"]["name"] == "Washington County"
+
+
+# --- prompts -------------------------------------------------------------------------
+
+
+def test_system_prompt_is_stable_and_lists_every_subdivision(
+    municipalities: list[Municipality],
+) -> None:
+    first = geotag_system(municipalities)
+    assert first == geotag_system(list(reversed(municipalities)))
+    assert "Lincoln | plantation | Oxford" in first
+    assert "Lincoln | town | Penobscot" in first
+
+
+def test_user_message_records_headline_only_basis() -> None:
+    _, basis = geotag_user(
+        title="T",
+        outlet="foxbangor.com",
+        outlet_home="Bangor",
+        published_at="2026-10-01",
+        text=None,
+    )
+    assert basis == "headline_only"
+
+
+def test_output_schema_is_closed() -> None:
+    schema = output_schema()
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["places"]["items"]["additionalProperties"] is False
+
+
+# --- outlets and ingest rows -------------------------------------------------------------
+
+
+def test_out_of_state_outlets_are_excluded_but_unknown_ones_kept() -> None:
+    assert not is_maine_outlet("fosters.com")
+    assert is_maine_outlet("www.bangordailynews.com")
+    assert is_maine_outlet("some-new-weekly.com")
+    assert outlet_for("www.BangorDailyNews.com") is not None
+
+
+def test_story_row_requires_url_and_title() -> None:
+    assert story_row({"id": 1, "url": "", "title": "x"}) is None
+    row = story_row(
+        {
+            "id": 7,
+            "url": "https://wabi.tv/a",
+            "title": " Hi ",
+            "media_name": "wabi.tv",
+            "publish_date": "2026-10-01",
+        }
+    )
+    assert row is not None and row["id"] == "7" and row["title"] == "Hi"
+
+
+def test_window_is_inclusive_of_today() -> None:
+    import datetime as dt
+
+    start, end = window_for(7, dt.date(2026, 10, 6))
+    assert (start, end) == (dt.date(2026, 9, 30), dt.date(2026, 10, 6))
+
+
+# --- store and views ---------------------------------------------------------------------
+
+
+def _seed(store: NewsStore, gazetteer: Gazetteer) -> None:
+    store.upsert_stories(
+        [
+            story("1", "Bangor and Brewer agree on bridge repairs"),
+            story("2", "Bangor and Brewer agree on bridge repairs", domain="pressherald.com"),
+            story("3", "Machias selectboard meets", domain="machiasnews.com"),
+        ]
+    )
+    store.replace_groups(dedup.group_stories(store.stories()))
+    group_id = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    tags, _ = resolve_tags(
+        {
+            "scope": "regional",
+            "places": [
+                {"name": "Bangor", "county": "Penobscot", "role": "primary", "evidence": "a"},
+                {"name": "Brewer", "county": "Penobscot", "role": "primary", "evidence": "b"},
+            ],
+            "counties": [],
+        },
+        gazetteer,
+        group_id,
+    )
+    store.save_geotag(
+        {
+            "group_id": group_id,
+            "status": "ok",
+            "model": "test",
+            "scope": "regional",
+            "input_basis": "full_text",
+            "raw": "{}",
+            "unresolved": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cost_usd": 0.0,
+            "batch_id": None,
+            "tagged_at": "now",
+        },
+        tags,
+    )
+
+
+def test_about_view_counts_a_syndicated_story_once_per_county(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    result = query.coverage(store, "about", municipalities=municipalities)
+    assert result["town_values"]["2301904000"] == 1  # Bangor
+    assert result["town_values"]["2301906000"] == 1  # Brewer
+    assert result["town_values"]["2302945000"] == 0  # Machias: untagged, measured zero
+    # Two Penobscot towns, one story: the county counts it once.
+    assert result["county_values"]["23019"] == 1
+
+
+def test_published_view_counts_each_outlet_copy_at_its_home(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    result = query.coverage(store, "published", municipalities=municipalities)
+    assert result["town_values"]["2301904000"] == 1  # BDN in Bangor
+    assert result["town_values"]["2300560545"] == 1  # Press Herald in Portland
+    assert result["town_values"]["2302945000"] == 1  # Machias Valley News Observer
+
+
+def test_stories_for_a_county_include_its_towns(store: NewsStore, gazetteer: Gazetteer) -> None:
+    _seed(store, gazetteer)
+    result = query.stories_for(store, "23019", "about", gazetteer=gazetteer)
+    assert result["total"] == 1
+    assert sorted(result["stories"][0]["outlets"]) == ["bangordailynews.com", "pressherald.com"]
+
+
+def test_regrouping_drops_orphaned_tags(store: NewsStore, gazetteer: Gazetteer) -> None:
+    _seed(store, gazetteer)
+    assert store.geotags()
+    store.replace_groups([(s["id"], s["id"], "canonical") for s in store.stories()][::-1][:1])
+    remaining = {g["group_id"] for g in store.groups()}
+    assert all(tag["group_id"] in remaining for tag in store.geotags())
+
+
+def test_breaks_are_increasing_and_cover_the_maximum() -> None:
+    bounds = query.breaks_for([1, 1, 1, 2, 3, 5, 8, 40])
+    assert bounds == sorted(set(bounds))
+    assert bounds[-1] == 40
+    assert query.breaks_for([]) == []
+
+
+def test_fit_to_budget_never_plans_past_the_cap(
+    store: NewsStore, municipalities: list[Municipality], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.news.geotag import Geotagger, PreparedRequest
+
+    tagger = Geotagger(store, municipalities)
+    requests = [PreparedRequest(str(i), f"g{i}", {}, "full_text", 100) for i in range(100)]
+    # Worst case $0.02 per story.
+    monkeypatch.setattr(tagger, "estimate", lambda reqs, batch=True: {"high_usd": 0.02 * len(reqs)})
+    planned = len(tagger.fit_to_budget(requests, 1.0))
+    assert planned >= 45 and planned * 0.02 <= 1.0
+    assert tagger.fit_to_budget(requests, 0.01) == []
+    # A measured batch cost tightens the bound, but only downward.
+    store.set_meta("geotag_batch_cost_per_story", 0.004)
+    assert len(tagger.fit_to_budget(requests, 1.0)) == 100
+    store.set_meta("geotag_batch_cost_per_story", 1.0)
+    assert len(tagger.fit_to_budget(requests, 1.0)) == planned
+
+
+def test_network_links_each_outlet_copy_to_tagged_places(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    graph = query.network(
+        store, municipalities=municipalities, county_names={"23019": "Penobscot County"}
+    )
+    pairs = {(link["source"], link["target"]) for link in graph["links"]}
+    # One syndicated story about Bangor and Brewer: both outlets link to both towns.
+    assert ("o:bangordailynews.com", "p:2301904000") in pairs
+    assert ("o:pressherald.com", "p:2301906000") in pairs
+    # Untagged towns are still returned, so the interface can show deserts.
+    machias = next(p for p in graph["places"] if p["geoid"] == "2302945000")
+    assert machias["stories"] == 0
+    assert all(link["stories"] == 1 for link in graph["links"])
+
+
+def test_network_county_links_count_a_story_once_per_county(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    graph = query.network(
+        store, municipalities=municipalities, county_names={"23019": "Penobscot County"}
+    )
+    # Bangor and Brewer are both Penobscot: one county story per outlet, not two.
+    bdn = [
+        link
+        for link in graph["county_links"]
+        if link["source"] == "o:bangordailynews.com" and link["county_geoid"] == "23019"
+    ]
+    assert [link["stories"] for link in bdn] == [1]
+
+
+def test_network_outlets_carry_their_home_town_geoid(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    graph = query.network(store, municipalities=municipalities, county_names={})
+    homes = {o["domain"]: o["home_geoid"] for o in graph["outlets"]}
+    assert homes["bangordailynews.com"] == "2301904000"
+    assert homes["machiasnews.com"] == "2302945000"

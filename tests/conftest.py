@@ -17,10 +17,15 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-not-a-real-key")
 os.environ.setdefault("MNEM_ENV", "test")
 os.environ.setdefault("MNEM_LOG_LEVEL", "WARNING")
 os.environ.setdefault("MNEM_RUN_COST_CEILING_USD", "1.00")
-# Never let a test reach a real portal, even if a .env is present.
-os.environ["MNEM_ARCGIS_PORTAL_URL"] = ""
-os.environ["MNEM_ARCGIS_MCP_URL"] = ""
+# Never let a test reach a real ArcGIS organisation, even if a .env is present.
+os.environ["MNEM_ARCGIS_API_KEY"] = ""
+os.environ["MNEM_ARCGIS_CLIENT_ID"] = ""
+os.environ["MNEM_ARCGIS_CLIENT_SECRET"] = ""
+os.environ["MNEM_ARCGIS_FEATURE_SERVICES"] = "{}"
 os.environ["MNEM_MCP_SERVERS"] = "{}"
+# Media Cloud is a live external archive with a two-per-minute limit. No
+# test may reach it, even with a real key present in .env.
+os.environ["MNEM_MEDIACLOUD_API_KEY"] = ""
 
 from collections.abc import Iterator
 from pathlib import Path

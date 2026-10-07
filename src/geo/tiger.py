@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx2
 
-from src.geo.schemas import MunicipalGeometry, Municipality, classify
+from src.geo.schemas import County, CountyGeometry, MunicipalGeometry, Municipality, classify
 from src.utils.config import MAINE_STATE_FIPS, settings
 from src.utils.logger import get_logger
 
@@ -30,6 +30,25 @@ SERVICE_URL = (
 )
 
 SUBDIVISION_LAYER_NAME = "County Subdivisions"
+
+# Counties live in a different service. Kept separate rather than derived by
+# dissolving the 529 subdivisions: a union of simplified polygons leaves slivers
+# and seams along shared edges, and the Census already publishes the authoritative
+# county boundary.
+COUNTY_SERVICE_URL = (
+    "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer"
+)
+COUNTY_LAYER_NAME = "Counties"
+
+COUNTY_ATTRIBUTE_FIELDS = (
+    "GEOID",
+    "NAME",
+    "BASENAME",
+    "AREALAND",
+    "AREAWATER",
+    "INTPTLAT",
+    "INTPTLON",
+)
 
 # Attribute fields we actually use. Requesting "*" would also pull a dozen
 # CBSA/NECTA codes that mean nothing for a municipality-level analysis.
@@ -304,6 +323,137 @@ def fetch_geometries(
             simplify_offset=simplify_offset,
             vintage=vintage or "current",
         )
+        return geometries
+    finally:
+        if owns_client:
+            active.close()
+
+
+# --- Counties ----------------------------------------------------------------
+# The coarser unit, fetched from its own service. Counties are what external
+# benchmarks such as Medill publish at, so our municipality-level results have
+# to be rollable up to them to be comparable.
+
+
+def resolve_county_layer_id(*, client: httpx2.Client | None = None) -> int:
+    """Find the top-level Counties layer id.
+
+    Discovered rather than hardcoded, for the same reason as the subdivision
+    layer: TIGERweb republishes vintages and the ids shift underneath.
+    """
+    owns_client = client is None
+    active = client or _client()
+    try:
+        meta = _get_json(active, COUNTY_SERVICE_URL, {"f": "json"})
+        for layer in meta.get("layers", []):
+            if layer.get("parentLayerId") == -1 and layer.get("name") == COUNTY_LAYER_NAME:
+                layer_id = int(layer["id"])
+                log.info("tiger.county_layer_resolved", layer_id=layer_id)
+                return layer_id
+        raise TigerError(f"no top-level {COUNTY_LAYER_NAME!r} layer in {COUNTY_SERVICE_URL}")
+    finally:
+        if owns_client:
+            active.close()
+
+
+def _county_paged_query(
+    client: httpx2.Client, layer_id: int, params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """``_paged_query`` against the county service. Maine's 16 fit one page."""
+    url = f"{COUNTY_SERVICE_URL}/{layer_id}/query"
+    collected: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        payload = _get_json(
+            client, url, {**params, "resultOffset": offset, "resultRecordCount": PAGE_SIZE}
+        )
+        page = payload.get("features") or []
+        collected.extend(page)
+        if not payload.get("exceededTransferLimit") or not page:
+            return collected
+        offset += len(page)
+
+
+def fetch_counties(*, client: httpx2.Client | None = None) -> list[County]:
+    """Fetch Maine's 16 counties as attributes, without geometry."""
+    owns_client = client is None
+    active = client or _client()
+    try:
+        layer_id = resolve_county_layer_id(client=active)
+        rows = _county_paged_query(
+            active,
+            layer_id,
+            {
+                "where": f"STATE='{MAINE_STATE_FIPS}'",
+                "outFields": ",".join(COUNTY_ATTRIBUTE_FIELDS),
+                "returnGeometry": "false",
+                "f": "json",
+            },
+        )
+
+        counties = [
+            County(
+                geoid=str(a["GEOID"]),
+                name=str(a["BASENAME"]).strip(),
+                full_name=str(a["NAME"]).strip(),
+                land_area_m2=_as_int(a.get("AREALAND")),
+                water_area_m2=_as_int(a.get("AREAWATER")),
+                latitude=float(a["INTPTLAT"]),
+                longitude=float(a["INTPTLON"]),
+            )
+            for a in (row["attributes"] for row in rows)
+        ]
+
+        if not counties:
+            raise TigerError("TIGERweb returned no Maine counties; refusing to write an empty set")
+        log.info("tiger.counties_fetched", count=len(counties))
+        return counties
+    finally:
+        if owns_client:
+            active.close()
+
+
+def fetch_county_geometries(
+    *,
+    simplify_offset: float = DEFAULT_SIMPLIFY_OFFSET,
+    client: httpx2.Client | None = None,
+) -> list[CountyGeometry]:
+    """County boundaries in WGS84."""
+    owns_client = client is None
+    active = client or _client()
+    try:
+        layer_id = resolve_county_layer_id(client=active)
+        params: dict[str, Any] = {
+            "where": f"STATE='{MAINE_STATE_FIPS}'",
+            "outFields": "GEOID",
+            "outSR": "4326",
+            "geometryPrecision": "5",
+            "f": "geojson",
+        }
+        if simplify_offset > 0:
+            params["maxAllowableOffset"] = str(simplify_offset)
+
+        features = _county_paged_query(active, layer_id, params)
+
+        geometries: list[CountyGeometry] = []
+        missing: list[str] = []
+        for feature in features:
+            geoid = str((feature.get("properties") or {}).get("GEOID") or "")
+            geometry = feature.get("geometry")
+            if not geoid:
+                continue
+            if not geometry:
+                missing.append(geoid)
+                continue
+            geometries.append(CountyGeometry(geoid=geoid, geometry=geometry))
+
+        if missing:
+            raise TigerError(
+                f"{len(missing)} county/counties came back with no geometry at "
+                f"simplify_offset={simplify_offset}. Lower the offset."
+            )
+
+        log.info("tiger.county_geometries_fetched", count=len(geometries))
         return geometries
     finally:
         if owns_client:

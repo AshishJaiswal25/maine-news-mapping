@@ -1,0 +1,984 @@
+:root {
+  --bg: #ffffff;
+  --panel: #f7f8fa;
+  --border: #e6e7eb;
+  --text: #16181d;
+  --muted: #6b7280;
+  --accent: #2b8cbe;
+  --accent-soft: #e8f2f8;
+  --warn-bg: #fff4e5;
+  --warn-border: #f0c48a;
+  --error: #d7301f;
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  color: var(--text);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: minmax(340px, 30%) 1fr;
+  /* Load-bearing. Without an explicit row, the implicit one sizes to
+     max-content: the row grows to fit the whole conversation, grid items
+     stretch to the row rather than to this container, and overflow:hidden then
+     clips the excess instead of letting the message list scroll. minmax(0, 1fr)
+     pins the row to the container height. */
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* --- Chat ---------------------------------------------------------------- */
+
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  min-width: 0;
+  /* Paired with grid-template-rows above: a grid item defaults to
+     min-height:auto, which would let content push it past the row height. */
+  min-height: 0;
+}
+
+.chat-header {
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.7);
+}
+.chat-header h1 {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+.chat-header p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.turns {
+  flex: 1;
+  /* Load-bearing. A flex item defaults to min-height:auto, so without this it
+     grows to fit its content rather than scrolling, and everything past the
+     viewport becomes unreachable. */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+}
+
+.turn {
+  margin-bottom: 12px;
+  display: flex;
+}
+.turn-user {
+  justify-content: flex-end;
+}
+
+.bubble {
+  max-width: 92%;
+  padding: 10px 13px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.turn-assistant .bubble {
+  border-bottom-left-radius: 5px;
+}
+.turn-user .bubble {
+  background: var(--accent);
+  border-color: var(--accent);
+  border-bottom-right-radius: 5px;
+  box-shadow: 0 1px 3px rgba(43, 140, 190, 0.32);
+  color: #fff;
+}
+.bubble p {
+  margin: 0 0 6px;
+}
+.bubble p:last-child {
+  margin-bottom: 0;
+}
+
+/* Rendered markdown from the model. Bulleted findings with a bold lead are
+   the shape it naturally writes in, so the list styling matters more than the
+   paragraph styling. */
+.prose > *:first-child {
+  margin-top: 0;
+}
+.prose > *:last-child {
+  margin-bottom: 0;
+}
+.prose p {
+  margin: 0 0 9px;
+}
+.prose ul,
+.prose ol {
+  margin: 0 0 9px;
+  padding-left: 0;
+  list-style: none;
+}
+.prose li {
+  position: relative;
+  margin: 0 0 7px;
+  padding-left: 15px;
+  line-height: 1.5;
+}
+.prose ul > li::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.prose ol {
+  counter-reset: item;
+}
+.prose ol > li {
+  counter-increment: item;
+}
+.prose ol > li::before {
+  content: counter(item) ".";
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+/* The lead-in of each bullet, which is where the model puts the subject. */
+.prose strong {
+  font-weight: 600;
+  color: #0e1013;
+}
+.prose em {
+  font-style: italic;
+}
+.prose a {
+  color: var(--accent);
+  text-decoration-color: rgba(43, 140, 190, 0.4);
+  text-underline-offset: 2px;
+}
+.prose a:hover {
+  text-decoration-color: var(--accent);
+}
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.prose code {
+  padding: 1px 4px;
+  font-size: 11.5px;
+  background: rgba(120, 120, 128, 0.12);
+  border-radius: 4px;
+}
+.prose blockquote {
+  margin: 0 0 9px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+}
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
+}
+.bubble-thinking {
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Three pulsing dots beside the status text. Signals "working" continuously,
+   which a text label alone does not while it waits to change. */
+.working-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.working-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.15s ease-in-out infinite;
+}
+.working-dots i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.working-dots i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Trails the text while it reveals, so a paused animation is distinguishable
+   from a finished answer. */
+.caret {
+  display: inline-block;
+  width: 2px;
+  height: 0.95em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: blink 1s step-end infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working-dots i,
+  .caret {
+    animation: none;
+  }
+}
+.bubble-error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.unanswerable {
+  padding: 7px 9px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.restore-map {
+  margin-top: 9px;
+  padding: 5px 11px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.restore-map:hover:not(:disabled) {
+  background: #d8e9f3;
+}
+.restore-map:disabled {
+  border-color: var(--border);
+  color: var(--muted);
+  cursor: default;
+}
+
+.row-table-wrap {
+  margin-top: 8px;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.row-table {
+  border-collapse: collapse;
+  font-size: 11px;
+  width: 100%;
+}
+.row-table th,
+.row-table td {
+  border: 1px solid var(--border);
+  padding: 3px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+/* Long values wrap rather than pushing later columns off the edge. Headlines
+   run to 90 characters, and with nowrap the source and date columns - the ones
+   that say who published it - end up unreachable without sideways scrolling.
+
+   break-word, not anywhere: "anywhere" breaks inside words, so a domain wraps
+   as "wmtw.co / m" and a headline as "homeless / ness", which is harder to
+   read than the overflow it prevents. */
+.row-table td {
+  overflow-wrap: break-word;
+}
+/* The first column is the one carrying meaning; the rest are short labels. */
+.row-table td:first-child {
+  min-width: 150px;
+}
+.row-table td:not(:first-child) {
+  white-space: nowrap;
+}
+/* URLs are for clicking, not reading: rendered as a short host link so a
+   ninety-character slug cannot turn one row into a column-height block. */
+.row-table td a {
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.row-table td a:hover {
+  text-decoration: underline;
+}
+.row-table th {
+  background: var(--panel);
+  position: sticky;
+  top: 0;
+  text-transform: capitalize;
+}
+.row-more {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 4px 0 0;
+}
+/* A value identical across every row, lifted out of the table. */
+.row-constant {
+  font-size: 10px;
+  color: var(--muted);
+  margin: 3px 0 0;
+}
+.row-constant span {
+  text-transform: capitalize;
+  font-weight: 600;
+}
+
+.provenance {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.provenance summary {
+  cursor: pointer;
+}
+.provenance ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+.provenance code {
+  color: var(--text);
+}
+.fetch-note {
+  color: var(--muted);
+  font-style: italic;
+  margin-top: 2px;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  padding: 11px;
+  border-top: 1px solid var(--border);
+  background: #fff;
+}
+.composer textarea {
+  flex: 1;
+  resize: none;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  font: inherit;
+  font-size: 13px;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.composer textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(43, 140, 190, 0.14);
+}
+.composer button {
+  padding: 0 17px;
+  border: none;
+  border-radius: 11px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.composer button:hover:not(:disabled) {
+  background: #24769f;
+}
+.composer button:disabled {
+  background: var(--border);
+  color: var(--muted);
+  cursor: default;
+}
+
+/* --- Map ----------------------------------------------------------------- */
+
+.map-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Always visible. This must never become a tooltip or a collapsible. */
+.survey-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--warn-bg);
+}
+.survey-banner .pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fff;
+  border: 1px solid var(--warn-border);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.survey-banner .scopes {
+  color: var(--muted);
+}
+.survey-scoped {
+  background: #eef7ee;
+  border-color: #cde3cd;
+}
+
+.map-panel {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.map-view {
+  position: absolute;
+  inset: 0;
+}
+
+.map-overlay {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  right: 224px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  font-size: 12px;
+  z-index: 2;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  box-shadow: 0 6px 20px -8px rgba(16, 24, 40, 0.2);
+}
+.map-error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+/* --- Floating map panels ------------------------------------------------- */
+
+.panel {
+  position: absolute;
+  z-index: 2;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 14px;
+  box-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.06),
+    0 8px 24px -6px rgba(16, 24, 40, 0.14);
+}
+
+.layers-panel {
+  top: 14px;
+  right: 14px;
+  width: 196px;
+  padding: 4px 13px 13px;
+}
+.layers-panel section {
+  padding-top: 11px;
+}
+.layers-panel section + section {
+  margin-top: 10px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+.layers-panel h3 {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 7px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.layers-panel h3 .value {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.layers-panel .hint {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* Segmented control. Real radios, visually hidden. */
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  background: rgba(120, 120, 128, 0.12);
+  border-radius: 9px;
+}
+.segmented label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 4px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+.segmented label:hover:not(.is-active):not(.is-disabled) {
+  color: var(--text);
+}
+.segmented label.is-active {
+  background: #fff;
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.16);
+}
+.segmented label.is-disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.segmented em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+/* Focus ring survives the visual restyle. */
+.segmented input:focus-visible + *,
+.segmented label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Switches. Real checkboxes underneath. */
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.switch-row.is-disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.switch-label {
+  font-size: 12px;
+  line-height: 1.25;
+}
+.switch-label em {
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.switch {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 19px;
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: inherit;
+}
+.switch .track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(120, 120, 128, 0.28);
+  transition: background 180ms ease;
+  pointer-events: none;
+}
+.switch .track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.3);
+  transition: transform 180ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.switch input:checked + .track {
+  background: var(--accent);
+}
+.switch input:checked + .track::after {
+  transform: translateX(13px);
+}
+.switch input:focus-visible + .track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Select, with our own chevron so it matches across browsers. */
+.select-wrap {
+  position: relative;
+}
+.select-wrap::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -4px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.select-wrap select {
+  width: 100%;
+  appearance: none;
+  padding: 6px 26px 6px 9px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.select-wrap select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Range, with the filled portion in the accent colour. */
+.range {
+  width: 100%;
+  height: 4px;
+  appearance: none;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--fill, 50%),
+    rgba(120, 120, 128, 0.22) var(--fill, 50%) 100%
+  );
+  cursor: pointer;
+}
+.range::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 4px rgba(16, 24, 40, 0.3);
+}
+.range::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 4px rgba(16, 24, 40, 0.3);
+}
+.range:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.legend {
+  position: absolute;
+  bottom: 26px;
+  left: 14px;
+  padding: 10px 12px;
+  z-index: 2;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 14px;
+  box-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.06),
+    0 8px 24px -6px rgba(16, 24, 40, 0.14);
+}
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+}
+.swatch {
+  width: 16px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  display: inline-block;
+}
+/* "Not surveyed" is hatched, never a pale fill. A light shade on a sequential
+   ramp reads as "almost no coverage", which is the false claim this whole
+   interface exists to avoid making. */
+.swatch-hatched {
+  background-image: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.45) 2px,
+    rgba(0, 0, 0, 0.45) 4px
+  );
+}
+
+/* --- Side panel: mode tabs ------------------------------------------------ */
+
+.side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+}
+.side > .chat-panel,
+.side > .news-panel {
+  flex: 1;
+  border-right: none;
+}
+.mode-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.mode-tabs button {
+  padding: 7px 12px 8px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+.mode-tabs button:hover {
+  color: var(--text);
+}
+.mode-tabs button.is-active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* --- News panel ----------------------------------------------------------- */
+
+.news-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.news-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 16px 20px;
+}
+.news-section {
+  padding: 14px 0;
+}
+.news-section + .news-section {
+  border-top: 1px solid var(--border);
+}
+.news-section .hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.news-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.news-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 16px;
+}
+.news-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.news-stats strong {
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.news-stats span {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.news-subhead {
+  margin: 0 0 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.top-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.top-list button {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.top-list button:hover {
+  background: var(--accent-soft);
+}
+.top-list em {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.news-place-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.news-place-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.link-button {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.story-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+.story-list li {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.story-list a {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text);
+  text-decoration: none;
+}
+.story-list a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.story-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.story-list blockquote {
+  margin: 6px 0 0;
+  padding-left: 9px;
+  border-left: 2px solid var(--border);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-size: 10.5px;
+  color: var(--text);
+}
+.tag-warn {
+  background: var(--warn-bg);
+}

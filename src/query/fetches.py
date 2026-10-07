@@ -84,9 +84,7 @@ def registry_summary(store: QueryStore) -> FetchResult:
     rows += [{"dimension": "medium", "key": k, "count": v} for k, v in by_medium.most_common()]
     rows += [{"dimension": "status", "key": k, "count": v} for k, v in by_status.most_common()]
     if incomplete:
-        rows.append(
-            {"dimension": "data_quality", "key": "record_incomplete", "count": incomplete}
-        )
+        rows.append({"dimension": "data_quality", "key": "record_incomplete", "count": incomplete})
     return rows, None
 
 
@@ -270,9 +268,8 @@ def news_deserts(store: QueryStore, min_population: int = 0) -> FetchResult:
     if not store.has_municipal_boundaries():
         return [], (
             "This cannot be answered yet. Identifying towns with no coverage requires "
-            "the full list of Maine municipalities, which has not been loaded - only "
-            "towns already mentioned by an outlet are known. Loading TIGER county "
-            "subdivision boundaries would make this answerable."
+            "the full list of Maine municipalities, which has not been loaded. Run "
+            "`python main.py geo fetch` to ingest TIGER county subdivision boundaries."
         )
 
     entries = store.registry()
@@ -282,7 +279,21 @@ def news_deserts(store: QueryStore, min_population: int = 0) -> FetchResult:
         if not any(entry.covers(town, kinds=[CoverageType.PRIMARY]) for entry in entries)
     ]
     rows = [{"town": town} for town in uncovered]
-    return rows, (None if rows else "Every known municipality has at least one primary outlet.")
+
+    # Reported rather than silently applied. Population needs an ACS ingestion
+    # that does not exist, and quietly ignoring the filter would return every
+    # small town while presenting the list as though it had been filtered.
+    note = None
+    if min_population > 0:
+        note = (
+            f"Population data is not loaded, so the min_population={min_population} filter "
+            "was NOT applied - every municipality is listed regardless of size. Ingesting "
+            "American Community Survey population would make this filter work."
+        )
+    elif not rows:
+        note = "Every known municipality has at least one outlet with primary coverage."
+
+    return rows, note
 
 
 def compare_needs_to_supply(store: QueryStore, indicator: str) -> FetchResult:
@@ -296,3 +307,138 @@ def compare_needs_to_supply(store: QueryStore, indicator: str) -> FetchResult:
         "fixed beat taxonomy (topics are currently free text and cannot be counted) "
         "and the Census and public-health layers, neither of which is loaded."
     )
+
+
+# --- Media Cloud -------------------------------------------------------------
+# These three read a live third-party archive rather than our registry. Their
+# notes say so on every call, without exception. A mention count from an
+# external index and a reviewed coverage claim are different kinds of evidence,
+# and an answer that blurs them is worse than one that admits to having neither.
+
+_MEDIACLOUD_CAVEAT = (
+    "Source: Media Cloud, an external news archive covering 68 catalogued Maine "
+    "outlets. This is NOT our reviewed registry. Media Cloud indexes larger "
+    "outlets thoroughly and may not index small weeklies at all, so a low count "
+    "is not evidence of low coverage."
+)
+
+_RATE_LIMIT_NOTE = (
+    "Media Cloud allows two requests per minute and that limit was reached. "
+    "Wait a moment and ask again."
+)
+
+
+def _mediacloud_guard() -> str | None:
+    """Why Media Cloud cannot be queried, or None if it can."""
+    from src.sources import mediacloud
+
+    if not mediacloud.is_configured():
+        return (
+            "Media Cloud is not configured. Register free at "
+            "https://search.mediacloud.org/ and set MNEM_MEDIACLOUD_API_KEY."
+        )
+    return None
+
+
+def search_maine_news(store: QueryStore, query: str, days: int = 180) -> FetchResult:
+    """Recent published stories from Maine outlets matching a search term."""
+    from src.sources import mediacloud
+
+    if (blocked := _mediacloud_guard()) is not None:
+        return [], blocked
+
+    term = query.strip()
+    if not term:
+        return [], "No search term was given."
+
+    try:
+        stories = mediacloud.search_stories(term, days=days)
+        total = mediacloud.count_stories(term, days=days)
+    except mediacloud.MediaCloudError as exc:
+        text = str(exc)
+        return [], (_RATE_LIMIT_NOTE if "429" in text or "rate" in text.lower() else text)
+
+    rows = [story.as_dict() for story in stories]
+    if not rows:
+        return [], (
+            f"No Maine outlet published a story matching {term!r} in the last {days} days. "
+            + _MEDIACLOUD_CAVEAT
+        )
+
+    shown = f"Showing {len(rows)} of {total} matching stories from the last {days} days. "
+    return rows, shown + _MEDIACLOUD_CAVEAT
+
+
+def town_mention_counts(store: QueryStore, municipality: str, days: int = 365) -> FetchResult:
+    """How often Maine outlets mentioned a town, as a coverage-intensity proxy.
+
+    A count, not a coverage claim. It measures how often a place is written
+    about, which correlates with coverage but is not the same thing: a single
+    disaster can produce more mentions than a year of selectboard reporting.
+    """
+    from src.geo.gazetteer import Gazetteer
+    from src.geo.store import GeoStore
+    from src.sources import mediacloud
+
+    if (blocked := _mediacloud_guard()) is not None:
+        return [], blocked
+
+    town = municipality.strip()
+    if not town:
+        return [], "No municipality name was given."
+
+    # Refuse the names that would produce confidently wrong numbers. Maine has
+    # towns called China, Mexico, Norway, Paris and Belfast; a keyword count
+    # cannot tell the town from the country, and reporting the total as though
+    # it were local coverage would be a fabricated finding.
+    geo = GeoStore()
+    if geo.is_ingested():
+        gazetteer = Gazetteer(geo.read_municipalities())
+        if gazetteer.is_nonlocal_homonym(town):
+            return [], (
+                f"{town!r} is also a well-known place outside Maine, so a keyword count "
+                "cannot separate mentions of the Maine town from mentions of the other "
+                "place. Counting it would produce a confidently wrong number. This name "
+                "needs manual review or co-occurrence rules before it can be measured."
+            )
+
+    try:
+        total = mediacloud.count_stories(f'"{town}"', days=days)
+    except mediacloud.MediaCloudError as exc:
+        text = str(exc)
+        return [], (_RATE_LIMIT_NOTE if "429" in text or "rate" in text.lower() else text)
+
+    rows: Rows = [
+        {
+            "town": town,
+            "stories_mentioning": total,
+            "window_days": days,
+            "from": mediacloud.PROVENANCE,
+        }
+    ]
+    return rows, _MEDIACLOUD_CAVEAT
+
+
+def maine_news_sources(store: QueryStore) -> FetchResult:
+    """The Maine outlets Media Cloud has catalogued.
+
+    An independent census. A source listed here and absent from our registry is
+    a measurable gap in our collection rather than a judgement call.
+    """
+    from src.sources import mediacloud
+
+    if (blocked := _mediacloud_guard()) is not None:
+        return [], blocked
+
+    try:
+        rows = mediacloud.list_sources()
+    except mediacloud.MediaCloudError as exc:
+        text = str(exc)
+        return [], (_RATE_LIMIT_NOTE if "429" in text or "rate" in text.lower() else text)
+
+    in_registry = {entry.name.casefold() for entry in store.registry()}
+    note = (
+        f"{len(rows)} Maine outlets catalogued by Media Cloud. Our own registry holds "
+        f"{len(in_registry)}. " + _MEDIACLOUD_CAVEAT
+    )
+    return rows[:MAX_ROWS], note

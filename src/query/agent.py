@@ -13,17 +13,18 @@ actually been surveyed, which is the one thing that must never be lost.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, Literal
 
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.agent import executor
 from src.models.llm_client import UsageTracker, build_chat_model
 from src.query import fetches
 from src.query.schemas import Answer, FetchRecord, MapSpec, SurveyNote
-from src.query.store import JsonlQueryStore, QueryStore
+from src.query.store import QueryStore, build_query_store
 from src.utils.config import Effort
 from src.utils.logger import get_logger
 from src.vocab import Medium, OutletStatus, OwnershipType
@@ -63,6 +64,27 @@ whenever a question turns on something being absent, and say plainly which \
 situation applies. A caveat is attached to every answer automatically, so do not \
 worry about repeating it - but your prose must not contradict it.
 
+TWO KINDS OF EVIDENCE, NEVER MIXED
+
+Your tools read from two different places and you must always make clear which \
+one an answer rests on.
+
+  1. OUR REGISTRY - outlets a person reviewed and approved. Small, early, often \
+empty. When it has something, it is verified.
+  2. THE MEDIA CLOUD ARCHIVE - an external index of 68 catalogued Maine \
+outlets, searchable by keyword. Large and real, but nobody on this project \
+checked it, and it under-indexes small weeklies.
+
+When you use the archive, attribute it: say "Media Cloud indexes..." or \
+"published stories show...", never "our data shows". An archive mention count \
+is not a coverage claim. A town appearing rarely may simply be a town whose \
+paper Media Cloud does not index.
+
+These questions are worth answering from the archive: what is being written \
+about, recent news on a topic, how much attention a place gets. These are not: \
+who owns an outlet, whether an outlet still operates, which towns an outlet \
+formally covers.
+
 WHEN A QUESTION CANNOT BE ANSWERED
 
 Several important questions cannot be answered from the current data - which \
@@ -73,10 +95,25 @@ failure, and it is far better than a number that looks authoritative.
 
 STYLE
 
-Answer in plain language. Name specific outlets and towns from the rows rather \
-than summarizing vaguely. Two or three sentences is usually right; a table of \
-rows accompanies your answer, so do not restate every row in prose. No preamble \
-about what you are about to do.\
+Answer in plain language, for someone who is not a data analyst. Name specific \
+outlets and towns from the rows rather than summarizing vaguely. No preamble \
+about what you are about to do.
+
+Your answer is rendered as markdown, so use it - but lightly:
+
+  - Lead with one short sentence that answers the question directly. Someone \
+who reads only that line should have the answer.
+  - When there are several distinct findings, use a bulleted list and start \
+each bullet with a bold two-or-three-word label for what it covers.
+  - Keep any caveat as a final short paragraph, not a bullet. It qualifies the \
+whole answer rather than one item of it.
+
+Do not use headings, tables, or nested lists. A table of rows is already \
+displayed beneath your answer, so never restate the rows in prose - pick out \
+what matters and let the table carry the detail.
+
+Three to six bullets is plenty. If you find yourself writing more, you are \
+listing the rows instead of reading them.\
 """
 
 EXTRACT_INSTRUCTION = (
@@ -133,6 +170,39 @@ class _CompareArgs(BaseModel):
     indicator: str = Field(description="Indicator to compare, e.g. 'opioid overdoses'.")
 
 
+class _NewsSearchArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(description="Search term, e.g. 'school budget' or 'Machias'.")
+    days: int = Field(default=180, ge=1, le=3650, description="How far back to search.")
+
+
+class _MentionCountArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    municipality: str = Field(description="Maine town or city name.")
+    days: int = Field(default=365, ge=1, le=3650)
+
+
+# Escape sequences the model sometimes emits as literal characters inside a
+# JSON string value, which then survive into the rendered answer as a visible
+# "\n" or "—". Intermittent, so it cannot be left to chance.
+_LITERAL_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_LITERAL_WHITESPACE_ESCAPE = re.compile(r"\\([nrt])")
+_WHITESPACE_CHARS = {"n": "\n", "r": "\r", "t": "\t"}
+
+
+def _decode_stray_escapes(text: str) -> str:
+    """Turn literal escape sequences back into the characters they denote.
+
+    Targeted rather than a blanket ``unicode_escape`` decode, which would
+    mangle genuine non-ASCII text. The trade-off accepted here is that prose
+    legitimately containing a backslash followed by 'n' would be altered; in
+    answers about Maine newsrooms that does not occur, whereas the model
+    artifact does.
+    """
+    text = _LITERAL_UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return _LITERAL_WHITESPACE_ESCAPE.sub(lambda m: _WHITESPACE_CHARS[m.group(1)], text)
+
+
 class _ModelAnswer(BaseModel):
     """What the model is allowed to produce.
 
@@ -148,6 +218,11 @@ class _ModelAnswer(BaseModel):
     visual_label_field: str | None = None
     visual_value_field: str | None = None
 
+    @field_validator("text", "unanswerable_reason")
+    @classmethod
+    def _clean_escapes(cls, value: str | None) -> str | None:
+        return _decode_stray_escapes(value) if value else value
+
 
 class QueryAgent:
     """Answers natural-language questions about the collected dataset."""
@@ -158,7 +233,7 @@ class QueryAgent:
         *,
         tracker: UsageTracker | None = None,
     ) -> None:
-        self.store = store or JsonlQueryStore()
+        self.store = store or build_query_store()
         self.tracker = tracker or UsageTracker()
         # Medium effort: routing a question to one of nine fetches is a much
         # narrower judgment than open-ended discovery, and this path is
@@ -177,9 +252,7 @@ class QueryAgent:
             def run(**kwargs: Any) -> dict[str, Any]:
                 rows, note = fn(self.store, **kwargs)
                 recorder.append(
-                    FetchRecord(
-                        fetch=name, arguments=kwargs, row_count=len(rows), note=note
-                    )
+                    FetchRecord(fetch=name, arguments=kwargs, row_count=len(rows), note=note)
                 )
                 log.info("query.fetch", fetch=name, rows=len(rows), note=bool(note))
                 # The note is returned to the model as well as recorded: it is
@@ -246,6 +319,33 @@ class QueryAgent:
                 _CompareArgs,
                 lambda store, indicator: fetches.compare_needs_to_supply(store, indicator),
             ),
+            wrap(
+                "search_maine_news",
+                "Search what Maine outlets actually published, by keyword, from the "
+                "Media Cloud archive. Use this for questions about recent news, what is "
+                "being written about, or whether a topic gets covered. Returns real "
+                "headlines with sources and links. This is an EXTERNAL archive, not our "
+                "reviewed registry - say so when you use it.",
+                _NewsSearchArgs,
+                lambda store, query, days=180: fetches.search_maine_news(store, query, days),
+            ),
+            wrap(
+                "town_mention_counts",
+                "How many stories Maine outlets published mentioning a town, as a rough "
+                "measure of how much attention it gets. A count of mentions, not a "
+                "coverage claim. External archive, not our registry.",
+                _MentionCountArgs,
+                lambda store, municipality, days=365: fetches.town_mention_counts(
+                    store, municipality, days
+                ),
+            ),
+            wrap(
+                "maine_news_sources",
+                "The Maine outlets catalogued by Media Cloud, as an independent census "
+                "to compare against our own registry. External archive.",
+                _NoArgs,
+                lambda store: fetches.maine_news_sources(store),
+            ),
         ]
 
     def _survey_note(self) -> SurveyNote:
@@ -294,11 +394,7 @@ class QueryAgent:
             map_spec = MapSpec(
                 status="unavailable",
                 kind="none",
-                reason=(
-                    "No rows to display."
-                    if not has_rows
-                    else "No visual suits this answer."
-                ),
+                reason=("No rows to display." if not has_rows else "No visual suits this answer."),
             )
         else:
             map_spec = MapSpec(

@@ -45,3 +45,6 @@ typer>=0.15.1
 httpx2>=0.1.0
 structlog>=24.4.0
 tenacity>=9.0.0
+mediacloud>=4.0.0
+# Article-body extraction for the news pipeline (Media Cloud withholds text).
+trafilatura>=2.0

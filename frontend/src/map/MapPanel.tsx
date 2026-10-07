@@ -1,0 +1,359 @@
+/**
+ * The map. Mounted once, never remounted.
+ *
+ * Boundaries load a single time and stay. Each answer assigns a new renderer,
+ * which is why switching between answers is instant and why the view's zoom and
+ * centre survive - both live on the MapView, not the layer.
+ *
+ * The GeoJSON is merged with the municipality attribute rows before the layer
+ * is built, because boundaries.geojson carries only a GEOID per feature. Without
+ * that merge the map could not label a town or tell one from an unorganized
+ * territory, which are both things the interface has to render.
+ */
+
+import { useEffect, useRef, useState } from "react";
+// Aliased: the SDK's default export would otherwise shadow the built-in Map,
+// which is used below to index municipalities by GEOID.
+import ArcGISMap from "@arcgis/core/Map";
+import MapView from "@arcgis/core/views/MapView";
+import GeoJSONLayer from "@arcgis/core/layers/GeoJSONLayer";
+import esriConfig from "@arcgis/core/config";
+import Basemap from "@arcgis/core/Basemap";
+import WebTileLayer from "@arcgis/core/layers/WebTileLayer";
+
+import { boundariesUrl, fetchCounties, fetchMunicipalities } from "../api/client";
+import type { County, MapSpec, Municipality, SelectedPlace, SurveyNote } from "../api/types";
+import { countyRendererFor, rendererFor } from "./applySpec";
+import { type BasemapOption, basemapById } from "./basemaps";
+import { DEFAULT_LAYER_STATE, type LayerState, LayersPanel } from "./LayersPanel";
+import { COLOURS, legendFor, symbolFor } from "./stateColouring";
+
+// The SDK loads icons and styles from here. Left unset, widgets render
+// unstyled, which looks like a broken build rather than a missing setting.
+esriConfig.assetsPath = "https://js.arcgis.com/4.34/@arcgis/core/assets";
+
+/** A basemap may stack several tile layers, e.g. a grey base plus labels. */
+function buildBasemap(choice: BasemapOption): Basemap {
+  return new Basemap({
+    baseLayers: choice.urls.map(
+      (urlTemplate) => new WebTileLayer({ urlTemplate, copyright: choice.copyright }),
+    ),
+  });
+}
+
+const MAINE_EXTENT = {
+  xmin: -71.5,
+  ymin: 42.9,
+  xmax: -66.8,
+  ymax: 47.5,
+  spatialReference: { wkid: 4326 },
+};
+
+interface Props {
+  spec: MapSpec | null;
+  note: SurveyNote | null;
+  onMunicipalitiesLoaded?: (municipalities: Municipality[]) => void;
+  /** Called with the town or county clicked, whichever unit is showing. */
+  onSelect?: (place: SelectedPlace) => void;
+  /** Reports the unit the reader switched to, so a caller can follow it. */
+  onLevelChange?: (level: SelectedPlace["level"]) => void;
+}
+
+export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevelChange }: Props) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const townLayerRef = useRef<GeoJSONLayer | null>(null);
+  const countyLayerRef = useRef<GeoJSONLayer | null>(null);
+  const countyLinesRef = useRef<GeoJSONLayer | null>(null);
+  const unorganizedRef = useRef<GeoJSONLayer | null>(null);
+  const viewRef = useRef<MapView | null>(null);
+  const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
+  const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYER_STATE);
+  const [countiesAvailable, setCountiesAvailable] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Read inside the view's click handler, which is registered once.
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  // Build the view once. The empty dependency list is load-bearing: recreating
+  // a MapView on re-render leaks WebGL contexts and loses the user's position.
+  useEffect(() => {
+    if (!containerRef.current) return;
+    let view: MapView | undefined;
+    let blobUrl: string | undefined;
+    let countyBlobUrl: string | undefined;
+    let cancelled = false;
+
+    async function build() {
+      try {
+        const [boundaries, muniResponse, countyBoundaries, countyResponse] = await Promise.all([
+          fetch(boundariesUrl("town")).then((r) => {
+            if (!r.ok) throw new Error("No boundary set has been ingested yet.");
+            return r.json();
+          }),
+          fetchMunicipalities(),
+          fetch(boundariesUrl("county")).then((r) => (r.ok ? r.json() : null)),
+          fetchCounties().catch(() => ({ counties: [] as County[] })),
+        ]);
+        if (cancelled) return;
+
+        const byGeoid = new Map(muniResponse.municipalities.map((m) => [m.geoid, m]));
+        const merged = {
+          ...boundaries,
+          features: boundaries.features.map(
+            (feature: { properties: { geoid: string } }, index: number) => {
+              const municipality = byGeoid.get(feature.properties.geoid);
+              return {
+                ...feature,
+                properties: {
+                  OBJECTID: index + 1,
+                  geoid: feature.properties.geoid,
+                  name: municipality?.full_name ?? feature.properties.geoid,
+                  muni_type: municipality?.muni_type ?? "other",
+                },
+              };
+            },
+          ),
+        };
+
+        blobUrl = URL.createObjectURL(
+          new Blob([JSON.stringify(merged)], { type: "application/geo+json" }),
+        );
+
+        // Counties are a second static layer, loaded once alongside the towns.
+        // Both stay mounted and visibility is toggled, so switching level is
+        // instant and neither is ever refetched.
+        const countyByGeoid = new Map(countyResponse.counties.map((c) => [c.geoid, c]));
+        const mergedCounties = countyBoundaries && {
+          ...countyBoundaries,
+          features: countyBoundaries.features.map(
+            (feature: { properties: { geoid: string } }, index: number) => ({
+              ...feature,
+              properties: {
+                OBJECTID: index + 1,
+                geoid: feature.properties.geoid,
+                name: countyByGeoid.get(feature.properties.geoid)?.full_name ?? "County",
+                muni_type: "county",
+              },
+            }),
+          ),
+        };
+        if (mergedCounties) {
+          countyBlobUrl = URL.createObjectURL(
+            new Blob([JSON.stringify(mergedCounties)], { type: "application/geo+json" }),
+          );
+        }
+
+        const layer = new GeoJSONLayer({
+          url: blobUrl,
+          objectIdField: "OBJECTID",
+          title: "Maine municipalities",
+          renderer: {
+            type: "simple",
+            symbol: symbolFor("not_surveyed", true),
+          } as never,
+          popupTemplate: {
+            title: "{name}",
+            content: [
+              {
+                type: "fields",
+                fieldInfos: [
+                  { fieldName: "geoid", label: "Census GEOID" },
+                  { fieldName: "muni_type", label: "Municipal form" },
+                ],
+              },
+            ],
+          },
+        });
+
+        townLayerRef.current = layer;
+
+        const countyLayer = countyBlobUrl
+          ? new GeoJSONLayer({
+              url: countyBlobUrl,
+              objectIdField: "OBJECTID",
+              title: "Maine counties",
+              visible: false,
+              renderer: { type: "simple", symbol: symbolFor("not_surveyed", true) } as never,
+              popupTemplate: { title: "{name}", content: [{ type: "fields" }] },
+            })
+          : null;
+        countyLayerRef.current = countyLayer;
+        setCountiesAvailable(Boolean(countyLayer));
+
+        // County outlines drawn over the town view. A hollow fill, so the
+        // coverage colours beneath stay readable while the reader can still
+        // tell which county a town sits in.
+        const countyLines = countyBlobUrl
+          ? new GeoJSONLayer({
+              url: countyBlobUrl,
+              objectIdField: "OBJECTID",
+              title: "County lines",
+              visible: false,
+              popupEnabled: false,
+              renderer: {
+                type: "simple",
+                symbol: {
+                  type: "simple-fill",
+                  color: [0, 0, 0, 0],
+                  outline: { color: "#333333", width: 1.6 },
+                },
+              } as never,
+            })
+          : null;
+        countyLinesRef.current = countyLines;
+
+        // The 42 subdivisions with no town government. Substantive rather than
+        // decorative: they have no selectboard to report on, so their apparent
+        // coverage gap is a fact about Maine's organisation, not journalism.
+        const unorganized = new GeoJSONLayer({
+          url: blobUrl,
+          objectIdField: "OBJECTID",
+          title: "Unorganized territory",
+          visible: false,
+          popupEnabled: false,
+          definitionExpression: "muni_type = 'unorganized' OR muni_type = 'gore'",
+          renderer: {
+            type: "simple",
+            symbol: {
+              type: "simple-fill",
+              color: [0, 0, 0, 0],
+              outline: { color: COLOURS.ungovernedOutline, width: 1.4, style: "dash" },
+            },
+          } as never,
+        });
+        unorganizedRef.current = unorganized;
+
+        const initialBasemap = basemapById(DEFAULT_LAYER_STATE.basemap);
+        view = new MapView({
+          container: containerRef.current!,
+          map: new ArcGISMap({
+            basemap: buildBasemap(initialBasemap),
+            layers: [
+              layer,
+              ...(countyLayer ? [countyLayer] : []),
+              ...(countyLines ? [countyLines] : []),
+              unorganized,
+            ],
+          }),
+          extent: MAINE_EXTENT,
+          constraints: { snapToZoom: false },
+        });
+        viewRef.current = view;
+
+        // One handler for both units: hit-test whichever data layer is visible.
+        view.on("click", async (event) => {
+          const target = layer.visible ? layer : countyLayer;
+          if (!view || !target || !onSelectRef.current) return;
+          const hit = await view.hitTest(event, { include: [target] });
+          const graphic = hit.results.find((result) => result.type === "graphic");
+          const attributes = graphic && "graphic" in graphic ? graphic.graphic.attributes : null;
+          if (attributes?.geoid) {
+            onSelectRef.current({
+              geoid: String(attributes.geoid),
+              name: String(attributes.name ?? attributes.geoid),
+              level: target === layer ? "town" : "county",
+            });
+          }
+        });
+
+        setMunicipalities(muniResponse.municipalities);
+        onMunicipalitiesLoaded?.(muniResponse.municipalities);
+      } catch (exc) {
+        if (!cancelled) setError(exc instanceof Error ? exc.message : String(exc));
+      }
+    }
+
+    void build();
+
+    return () => {
+      cancelled = true;
+      view?.destroy();
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      if (countyBlobUrl) URL.revokeObjectURL(countyBlobUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Every answer is a renderer swap. No features change, no data is refetched.
+  // Both levels are recomputed so switching between them is also instant.
+  useEffect(() => {
+    if (municipalities.length === 0 || !spec || !note) return;
+    if (townLayerRef.current) {
+      townLayerRef.current.renderer = rendererFor(spec, municipalities, note) as never;
+    }
+    if (countyLayerRef.current) {
+      countyLayerRef.current.renderer = countyRendererFor(spec, municipalities, note) as never;
+    }
+  }, [spec, note, municipalities]);
+
+  // Every control below changes how existing layers draw. None fetches.
+  useEffect(() => {
+    const town = townLayerRef.current;
+    const county = countyLayerRef.current;
+    if (town) {
+      town.visible = layers.level === "town";
+      town.opacity = layers.opacity;
+    }
+    if (county) {
+      county.visible = layers.level === "county";
+      county.opacity = layers.opacity;
+    }
+    if (countyLinesRef.current) {
+      // Redundant while the county view is showing its own boundaries.
+      countyLinesRef.current.visible = layers.showCountyLines && layers.level === "town";
+    }
+    if (unorganizedRef.current) {
+      unorganizedRef.current.visible = layers.showUnorganized;
+    }
+  }, [layers]);
+
+  useEffect(() => {
+    onLevelChange?.(layers.level);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layers.level]);
+
+  // Swapping the background replaces the basemap's tile layer in place, so the
+  // data layers and the view position are untouched.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view?.map) return;
+    view.map.basemap = buildBasemap(basemapById(layers.basemap));
+  }, [layers.basemap]);
+
+  const legend = spec
+    ? legendFor(spec, layers.level)
+    : legendFor({ kind: "none" } as MapSpec, layers.level);
+
+  return (
+    <div className="map-panel">
+      <div ref={containerRef} className="map-view" />
+
+      {error && (
+        <div className="map-overlay map-error">
+          <strong>The map could not load.</strong>
+          <p>{error}</p>
+        </div>
+      )}
+
+      {/* A spec that cannot draw says why, rather than leaving a blank panel
+          the reader has to interpret. */}
+      {spec?.status === "unavailable" && spec.reason && (
+        <div className="map-overlay map-note">{spec.reason}</div>
+      )}
+
+      <LayersPanel state={layers} onChange={setLayers} countiesAvailable={countiesAvailable} />
+
+      <div className="legend">
+        {legend.map((entry) => (
+          <div key={entry.label} className="legend-row">
+            <span
+              className={`swatch${entry.hatched ? " swatch-hatched" : ""}`}
+              style={{ background: entry.swatch }}
+            />
+            {entry.label}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

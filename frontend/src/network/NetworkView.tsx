@@ -1,0 +1,689 @@
+/**
+ * The Network tab: who covers whom, as an Obsidian-style graph.
+ *
+ * Three regions: the control panel (toggles and sub-toggles), the stage (the
+ * canvas or its table view, with search, counts and a legend), and a detail
+ * drawer for whatever node is selected. The whole graph arrives in one request
+ * and every control filters it locally.
+ *
+ * The table view is not an afterthought: identity on the canvas is carried by
+ * position and colour, and a reader who cannot use either still needs every
+ * link, so the same filtered graph is always one click away as rows.
+ */
+
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+
+import { ApiError, fetchNewsNetwork, fetchNewsStories } from "../api/client";
+import type { NetworkData, NewsStories } from "../api/types";
+import { ControlsPanel } from "./ControlsPanel";
+import {
+  type BuiltGraph,
+  DEFAULT_CONTROLS,
+  type GraphNode,
+  NODE_COLOURS,
+  type NetworkControls,
+  buildGraph,
+  neighbours,
+} from "./graph";
+import { FlowCanvas } from "./FlowCanvas";
+import { type BuiltFlow, FLOW_COLOURS, buildFlow } from "./flow";
+import { NetworkCanvas } from "./NetworkCanvas";
+import "./network.css";
+
+const STORAGE_KEY = "mnem.network.controls.v1";
+
+function loadControls(): NetworkControls {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_CONTROLS;
+    const saved = JSON.parse(raw) as Partial<NetworkControls>;
+    // Merge so a control added later still gets its default.
+    return {
+      ...DEFAULT_CONTROLS,
+      ...saved,
+      outlets: { ...DEFAULT_CONTROLS.outlets, ...saved.outlets },
+      places: { ...DEFAULT_CONTROLS.places, ...saved.places },
+      links: {
+        ...DEFAULT_CONTROLS.links,
+        ...saved.links,
+        scopes: { ...DEFAULT_CONTROLS.links.scopes, ...saved.links?.scopes },
+      },
+      look: { ...DEFAULT_CONTROLS.look, ...saved.look },
+      flow: { ...DEFAULT_CONTROLS.flow, ...saved.flow },
+    };
+  } catch {
+    return DEFAULT_CONTROLS;
+  }
+}
+
+function saveControls(controls: NetworkControls) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(controls));
+  } catch {
+    // Private window or blocked storage: the view still works, it just forgets.
+  }
+}
+
+function formatDate(value: string): string {
+  const date = new Date(`${value}T12:00:00`);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+const LEGEND = [
+  { label: "Statewide outlet", colour: NODE_COLOURS.statewide, shape: "circle" },
+  { label: "Local outlet", colour: NODE_COLOURS.local, shape: "circle" },
+  { label: "Town", colour: NODE_COLOURS.place, shape: "circle" },
+  { label: "County-wide", colour: NODE_COLOURS.place, shape: "diamond" },
+  { label: "No tagged story", colour: NODE_COLOURS.desert, shape: "circle" },
+];
+
+interface Props {
+  tabs: ReactNode;
+  visible: boolean;
+}
+
+export function NetworkView({ tabs, visible }: Props) {
+  const [data, setData] = useState<NetworkData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [controls, setControls] = useState<NetworkControls>(loadControls);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    fetchNewsNetwork()
+      .then(setData)
+      .catch((exc) => setError(exc instanceof ApiError ? exc.message : String(exc)));
+  }, []);
+
+  useEffect(() => saveControls(controls), [controls]);
+
+  const graph: BuiltGraph = useMemo(
+    () =>
+      data
+        ? buildGraph(data, controls)
+        : {
+            nodes: [],
+            links: [],
+            stats: { outlets: 0, places: 0, deserts: 0, links: 0, stories: 0 },
+          },
+    [data, controls],
+  );
+  const selected = graph.nodes.find((node) => node.id === selectedId) ?? null;
+
+  // A filter that removes the selected node clears the selection.
+  useEffect(() => {
+    if (selectedId && !selected) setSelectedId(null);
+  }, [selectedId, selected]);
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return graph.nodes
+      .filter((node) => node.name.toLowerCase().includes(q))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8);
+  }, [query, graph.nodes]);
+
+  const stats = graph.stats;
+  const look = controls.look;
+  const view = controls.view;
+
+  const countyNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (data?.places ?? []).filter((p) => p.kind === "county").map((p) => [p.geoid, p.name]),
+      ),
+    [data],
+  );
+  const flow = useMemo(
+    () =>
+      data
+        ? buildFlow(data, controls, countyNames)
+        : { nodes: [], links: [], counties: [], total: 0, merged: 0 },
+    [data, controls, countyNames],
+  );
+
+  const header = (
+    <div className="nw-head">
+      {tabs}
+      <h1>Coverage network</h1>
+      <p>
+        {data?.window ? `${formatDate(data.window.start)} – ${formatDate(data.window.end)} · ` : ""}
+        {data
+          ? `${data.tagged_groups.toLocaleString()} of ${data.total_groups.toLocaleString()} stories geotagged`
+          : "Loading…"}
+      </p>
+    </div>
+  );
+
+  return (
+    <div className="network-root" style={{ display: visible ? undefined : "none" }}>
+      <ControlsPanel data={data} controls={controls} onChange={setControls} header={header} />
+
+      <main className="nw-stage">
+        <div className="nw-toolbar">
+          <div className="nw-search" style={{ visibility: view === "flow" ? "hidden" : undefined }}>
+            <input
+              type="search"
+              placeholder="Find an outlet or town…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Find an outlet or town"
+            />
+            {matches.length > 0 && (
+              <ul className="nw-results">
+                {matches.map((node) => (
+                  <li key={node.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(node.id);
+                        setQuery("");
+                      }}
+                    >
+                      <i style={{ background: node.colour }} />
+                      <span>{node.name}</span>
+                      <em>{node.value}</em>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {data && view === "flow" && (
+            <div className="nw-stats">
+              <span>
+                <strong>{flow.total.toLocaleString()}</strong> outlet-stories
+              </span>
+              <span>
+                <strong>{flow.counties.length}</strong>{" "}
+                {controls.flow.unit === "town" ? "towns" : "counties"} covered
+              </span>
+            </div>
+          )}
+          {data && view !== "flow" && (
+            <div className="nw-stats">
+              <span>
+                <strong>{stats.outlets}</strong> outlets
+              </span>
+              <span>
+                <strong>{stats.places}</strong> places
+              </span>
+              <span>
+                <strong>{stats.links.toLocaleString()}</strong> links
+              </span>
+              {controls.places.deserts && (
+                <span>
+                  <strong>{stats.deserts}</strong> with no story
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="nw-segmented nw-viewtoggle" role="radiogroup" aria-label="View">
+            {(["graph", "flow", "table"] as const).map((option) => (
+              <label key={option} className={view === option ? "is-on" : ""}>
+                <input
+                  type="radio"
+                  checked={view === option}
+                  onChange={() => setControls({ ...controls, view: option })}
+                />
+                {option === "graph" ? "Graph" : option === "flow" ? "Flow" : "Table"}
+              </label>
+            ))}
+          </div>
+        </div>
+
+        {error && <div className="nw-error">{error}</div>}
+
+        <div
+          className="nw-canvas-wrap"
+          style={{ display: controls.view === "graph" ? undefined : "none" }}
+        >
+          <NetworkCanvas
+            graph={graph}
+            look={look}
+            selectedId={selectedId}
+            visible={visible && controls.view === "graph"}
+            onSelect={setSelectedId}
+          />
+          {data && graph.links.length === 0 && (
+            <div className="nw-empty">
+              Nothing matches these filters. Loosen a toggle on the left.
+            </div>
+          )}
+          <div className="nw-legend">
+            {LEGEND.filter(
+              (entry) => entry.label !== "No tagged story" || controls.places.deserts,
+            ).map((entry) => (
+              <div key={entry.label}>
+                <i
+                  className={entry.shape === "diamond" ? "is-diamond" : ""}
+                  style={{
+                    background:
+                      look.colourBy === "coverage" && entry.label.includes("outlet")
+                        ? NODE_COLOURS.neutralOutlet
+                        : entry.colour,
+                  }}
+                />
+                {entry.label}
+              </div>
+            ))}
+            {look.colourBy === "coverage" && (
+              <div className="nw-legend-ramp">
+                <span>fewer</span>
+                <b />
+                <span>more stories</span>
+              </div>
+            )}
+            <p>Size and link width grow with stories. Hover to focus; drag, scroll to zoom.</p>
+          </div>
+        </div>
+
+        {view === "flow" && (
+          <FlowWorkspace
+            flow={flow}
+            controls={controls}
+            onControls={setControls}
+            visible={visible}
+            onOpenPlace={(geoid) => {
+              setControls({ ...controls, view: "graph" });
+              setSelectedId(`p:${geoid}`);
+            }}
+          />
+        )}
+
+        {view === "table" && <LinkTable graph={graph} onSelect={setSelectedId} />}
+
+        {data && <p className="nw-caveat">{data.caveat}</p>}
+      </main>
+
+      {selected && view !== "flow" && (
+        <DetailDrawer
+          node={selected}
+          related={neighbours(graph, selected.id)}
+          includeMentioned={controls.links.mentions}
+          onSelect={setSelectedId}
+          onClose={() => setSelectedId(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function LinkTable({ graph, onSelect }: { graph: BuiltGraph; onSelect: (id: string) => void }) {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const rows = [...graph.links].sort((a, b) => b.value - a.value).slice(0, 400);
+  return (
+    <div className="nw-table-wrap">
+      <table className="nw-table">
+        <thead>
+          <tr>
+            <th>Outlet</th>
+            <th>Place</th>
+            <th>County</th>
+            <th className="num">Stories</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((link) => {
+            const outlet = byId.get(link.source);
+            const place = byId.get(link.target);
+            if (!outlet || !place) return null;
+            return (
+              <tr key={`${link.source}-${link.target}`}>
+                <td>
+                  <button type="button" onClick={() => onSelect(outlet.id)}>
+                    <i style={{ background: outlet.colour }} />
+                    {outlet.name}
+                  </button>
+                </td>
+                <td>
+                  <button type="button" onClick={() => onSelect(place.id)}>
+                    {place.name}
+                  </button>
+                </td>
+                <td>{place.county}</td>
+                <td className="num">{link.value}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {graph.links.length > rows.length && (
+        <p className="nw-caveat">
+          Showing the {rows.length} heaviest of {graph.links.length} links.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DetailDrawer({
+  node,
+  related,
+  includeMentioned,
+  onSelect,
+  onClose,
+}: {
+  node: GraphNode;
+  related: { node: GraphNode; value: number }[];
+  includeMentioned: boolean;
+  onSelect: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [stories, setStories] = useState<NewsStories | null>(null);
+  const placeGeoid = node.place?.geoid;
+
+  useEffect(() => {
+    setStories(null);
+    if (!placeGeoid) return;
+    let cancelled = false;
+    fetchNewsStories(placeGeoid, "about", includeMentioned)
+      .then((result) => !cancelled && setStories(result))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [placeGeoid, includeMentioned]);
+
+  const outlet = node.outlet;
+  const kindLabel =
+    node.kind === "outlet"
+      ? outlet?.reach === "statewide"
+        ? "Statewide outlet"
+        : "Local outlet"
+      : node.kind === "county"
+        ? "County-wide"
+        : node.kind === "desert"
+          ? "No tagged story"
+          : "Town";
+
+  return (
+    <aside className="nw-drawer" aria-label={`Details for ${node.name}`}>
+      <header>
+        <span className="nw-kind">
+          <i style={{ background: node.colour }} />
+          {kindLabel}
+        </span>
+        <button type="button" className="nw-close" onClick={onClose} aria-label="Close">
+          ×
+        </button>
+      </header>
+      <h2>{node.name}</h2>
+      {outlet ? (
+        <p className="nw-meta">
+          {outlet.home_town ? `Based in ${outlet.home_town}` : "Home town not recorded"}
+          {outlet.home_town && !outlet.verified && <span className="nw-flag">unverified</span>}
+        </p>
+      ) : (
+        <p className="nw-meta">{node.county}</p>
+      )}
+
+      <div className="nw-figures">
+        <div>
+          <strong>{node.value}</strong>
+          <span>stories in view</span>
+        </div>
+        <div>
+          <strong>{related.length}</strong>
+          <span>{outlet ? "places reached" : "outlets covering"}</span>
+        </div>
+        {outlet && (
+          <div>
+            <strong>{outlet.stories}</strong>
+            <span>stories this week</span>
+          </div>
+        )}
+      </div>
+
+      {related.length > 0 && (
+        <>
+          <h3>{outlet ? "Places reached" : "Covered by"}</h3>
+          <ul className="nw-related">
+            {related.slice(0, 40).map(({ node: other, value }) => (
+              <li key={other.id}>
+                <button type="button" onClick={() => onSelect(other.id)}>
+                  <i style={{ background: other.colour }} />
+                  <span>{other.name}</span>
+                  <em>{value}</em>
+                  <b style={{ width: `${(value / (related[0]?.value || 1)) * 100}%` }} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {placeGeoid && (
+        <>
+          <h3>Stories</h3>
+          {!stories && <p className="nw-meta">Loading…</p>}
+          {stories && stories.total === 0 && (
+            <p className="nw-meta">No tagged story about this place in the indexed outlets.</p>
+          )}
+          <ul className="nw-stories">
+            {stories?.stories.slice(0, 30).map((story) => (
+              <li key={story.group_id}>
+                <a href={story.url} target="_blank" rel="noreferrer">
+                  {story.title}
+                </a>
+                <span>
+                  {formatDate(story.published_at.slice(0, 10))} · {story.outlets.join(", ")}
+                  {story.role === "mentioned" ? " · mentioned" : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function FlowWorkspace({
+  flow,
+  controls,
+  onControls,
+  visible,
+  onOpenPlace,
+}: {
+  flow: BuiltFlow;
+  controls: NetworkControls;
+  onControls: (next: NetworkControls) => void;
+  visible: boolean;
+  onOpenPlace: (geoid: string) => void;
+}) {
+  const town = controls.flow.unit === "town";
+  const noun = town ? "town" : "county";
+  const setFlow = (patch: Partial<NetworkControls["flow"]>) =>
+    onControls({ ...controls, flow: { ...controls.flow, ...patch } });
+  const focusCounty = (geoid: string) =>
+    onControls({
+      ...controls,
+      counties: controls.counties.length === 1 && controls.counties[0] === geoid ? [] : [geoid],
+    });
+  const pct = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0);
+  const unitLabel = town ? "Town" : "County";
+
+  return (
+    <div className="nw-flow">
+      <div className="nw-flowbar">
+        <div className="nw-segmented" role="radiogroup" aria-label="Unit">
+          {(["county", "town"] as const).map((unit) => (
+            <label key={unit} className={controls.flow.unit === unit ? "is-on" : ""}>
+              <input
+                type="radio"
+                checked={controls.flow.unit === unit}
+                onChange={() => setFlow({ unit })}
+              />
+              {unit === "county" ? "By county" : "By town"}
+            </label>
+          ))}
+        </div>
+        <div className="nw-segmented" role="radiogroup" aria-label="Columns">
+          {[
+            { value: false, label: `${unitLabel} → ${unitLabel}` },
+            { value: true, label: `${unitLabel} → Outlet → ${unitLabel}` },
+          ].map((option) => (
+            <label
+              key={String(option.value)}
+              className={controls.flow.outletsColumn === option.value ? "is-on" : ""}
+            >
+              <input
+                type="radio"
+                checked={controls.flow.outletsColumn === option.value}
+                onChange={() => setFlow({ outletsColumn: option.value })}
+              />
+              {option.label}
+            </label>
+          ))}
+        </div>
+        <label className="nw-inline-switch">
+          <span className="nw-switch">
+            <input
+              type="checkbox"
+              checked={controls.flow.crossCountyOnly}
+              onChange={(e) => setFlow({ crossCountyOnly: e.target.checked })}
+            />
+            <span className="nw-switch-track" aria-hidden="true" />
+          </span>
+          Only coverage from other {town ? "towns" : "counties"}
+        </label>
+        {town && (
+          <label className="nw-inline-switch">
+            <span className="nw-switch">
+              <input
+                type="checkbox"
+                checked={controls.flow.showOther}
+                onChange={(e) => setFlow({ showOther: e.target.checked })}
+              />
+              <span className="nw-switch-track" aria-hidden="true" />
+            </span>
+            Other towns
+          </label>
+        )}
+        {town && (
+          <label className="nw-inline-range">
+            <span>
+              Top <strong>{controls.flow.topTowns}</strong> towns
+            </span>
+            <input
+              type="range"
+              min={5}
+              max={60}
+              step={5}
+              value={controls.flow.topTowns}
+              onChange={(e) => setFlow({ topTowns: Number(e.target.value) })}
+            />
+          </label>
+        )}
+        <div className="nw-flow-key">
+          {!controls.flow.outletsColumn && (
+            <span>
+              <i style={{ background: FLOW_COLOURS.inCounty }} />
+              Same-{noun} newsroom
+            </span>
+          )}
+          <span>
+            <i style={{ background: FLOW_COLOURS.statewide }} />
+            Statewide outlet
+          </span>
+          <span>
+            <i style={{ background: FLOW_COLOURS.local }} />
+            Local outlet
+          </span>
+        </div>
+      </div>
+
+      <div className="nw-flow-body">
+        <div className="nw-flow-canvas">
+          <div className="nw-flow-axis">
+            <span>Newsroom based in</span>
+            {controls.flow.outletsColumn && <span>Outlet</span>}
+            <span>Story is about</span>
+          </div>
+          <div className="nw-flow-chart">
+            <FlowCanvas
+              flow={flow}
+              outletsColumn={controls.flow.outletsColumn}
+              dense={town}
+              visible={visible}
+            />
+            {flow.links.length === 0 && (
+              <div className="nw-empty">Nothing matches these filters.</div>
+            )}
+          </div>
+          {town && flow.merged > 0 && (
+            <p className="nw-flow-note">
+              {controls.flow.showOther
+                ? `${flow.merged} quieter towns are merged into “Other ${flow.merged} towns”.`
+                : `${flow.merged} quieter towns are hidden from the chart.`}{" "}
+              Every town still counts in the totals and the ranking.
+            </p>
+          )}
+        </div>
+
+        <aside className="nw-reliance">
+          <h3>Where each {noun}&apos;s coverage comes from</h3>
+          <p>
+            {town
+              ? "Share of stories about the town from newsrooms based in that town, and from newsrooms anywhere in its county. Busiest first; click to see it in the graph."
+              : "Share of stories about the county by where the newsroom is based. Most reliant on outside newsrooms first. Click to focus."}
+          </p>
+          <ul>
+            {flow.counties.slice(0, town ? 80 : undefined).map((place) => {
+              const focused =
+                !town && controls.counties.length === 1 && controls.counties[0] === place.geoid;
+              return (
+                <li key={place.geoid}>
+                  <button
+                    type="button"
+                    className={focused ? "is-on" : ""}
+                    onClick={() => (town ? onOpenPlace(place.geoid) : focusCounty(place.geoid))}
+                    title={`${place.inCounty} same-${noun} · ${place.statewide} statewide · ${place.otherLocal} other local`}
+                  >
+                    <span className="nw-rel-name">{place.name}</span>
+                    <span className="nw-rel-pct">
+                      {pct(place.inCounty, place.total)}%<small> home</small>
+                      {town && (
+                        <small className="nw-rel-county">
+                          {" "}
+                          · {pct(place.sameCounty, place.total)}% county
+                        </small>
+                      )}
+                    </span>
+                    <span className="nw-rel-bar" aria-hidden="true">
+                      <b
+                        style={{
+                          width: `${pct(place.inCounty, place.total)}%`,
+                          background: FLOW_COLOURS.inCounty,
+                        }}
+                      />
+                      <b
+                        style={{
+                          width: `${pct(place.statewide, place.total)}%`,
+                          background: FLOW_COLOURS.statewide,
+                        }}
+                      />
+                      <b
+                        style={{
+                          width: `${pct(place.otherLocal, place.total)}%`,
+                          background: FLOW_COLOURS.local,
+                        }}
+                      />
+                    </span>
+                    <span className="nw-rel-total">{place.total}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,15 @@
+# Only src/, requirements-api.txt and deploy/snapshot go into the image.
+.venv
+.git
+.env
+.env.*
+frontend
+data
+logs
+tests
+docs
+**/__pycache__
+*.pyc
+.mypy_cache
+.ruff_cache
+.pytest_cache

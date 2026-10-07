@@ -1,0 +1,258 @@
+/**
+ * Mirrors the Pydantic models in src/query/schemas.py and src/geo/schemas.py.
+ *
+ * Hand-written rather than generated, for now, because the surface is small and
+ * a generator is another build step to keep working. If these drift from the
+ * Python models the symptom is a runtime undefined rather than a type error, so
+ * when the schema next changes, generating from /openapi.json is the better
+ * trade.
+ */
+
+export type Completeness = "none" | "partial" | "scoped";
+
+/** What has and has not been surveyed. Attached to every answer, never optional. */
+export interface SurveyNote {
+  completeness: Completeness;
+  scopes_surveyed: string[];
+  last_surveyed_at: string | null;
+  outlets_in_registry: number;
+  pending_review: number;
+  caveat: string;
+}
+
+export interface FetchRecord {
+  fetch: string;
+  arguments: Record<string, unknown>;
+  row_count: number;
+  note: string | null;
+}
+
+export type MapLayerMode = "feature_service" | "value_join" | "inline_geojson";
+
+export interface MapLayer {
+  mode: MapLayerMode;
+  feature_service_url: string | null;
+  definition_expression: string | null;
+  join_key: string;
+  /** GEOID to value. The only per-message payload; geometry never travels here. */
+  values: Record<string, number>;
+  /**
+   * County GEOID to value, when the source computed counties itself. Used in
+   * place of summing towns, which double-counts anything spanning two towns.
+   */
+  county_values?: Record<string, number> | null;
+  geojson: unknown | null;
+}
+
+export interface MapRenderer {
+  type: "class_breaks" | "heatmap" | "graduated_symbol" | "simple";
+  field: string | null;
+  breaks: number[];
+  /** "quiet" draws a measured zero in neutral grey rather than alarm red. */
+  zero_style?: "alert" | "quiet";
+  /** Class breaks for the county view, when county values are supplied. */
+  county_breaks?: number[];
+  ramp: "sequential" | "diverging";
+}
+
+export interface MapSpec {
+  status: "ready" | "unavailable";
+  kind: "none" | "table" | "bar" | "choropleth" | "points";
+  /** Why there is no map. Required whenever status is "unavailable". */
+  reason: string | null;
+  title: string;
+  basemap: string;
+  extent: string;
+  layer: MapLayer | null;
+  renderer: MapRenderer | null;
+  legend: {
+    title: string;
+    show: boolean;
+    /** Label for a measured zero, where "no coverage found" would overclaim. */
+    zero_label?: string;
+    /** Every unit was measured, so "not surveyed" never applies. */
+    complete?: boolean;
+  };
+  popup: { title_field: string | null; fields: string[] };
+  label_field: string | null;
+  value_field: string | null;
+  caption: string | null;
+}
+
+export interface Answer {
+  text: string;
+  fetches: FetchRecord[];
+  rows: Record<string, unknown>[];
+  survey_note: SurveyNote;
+  map_spec: MapSpec;
+  unanswerable_reason: string | null;
+}
+
+export interface AskRequest {
+  question: string;
+  history: { role: string; content: string }[];
+}
+
+export type MuniType =
+  "city" | "town" | "plantation" | "township" | "unorganized" | "reservation" | "gore" | "other";
+
+export interface Municipality {
+  geoid: string;
+  name: string;
+  full_name: string;
+  muni_type: MuniType;
+  county_fips: string;
+  land_area_m2: number;
+  water_area_m2: number;
+  latitude: number;
+  longitude: number;
+}
+
+export interface GeoManifest {
+  vintage: string;
+  fetched_at: string;
+  municipality_count: number;
+  geometry_count: number;
+  simplify_offset: number;
+  source: string;
+}
+
+export interface MunicipalitiesResponse {
+  manifest: GeoManifest;
+  municipalities: Municipality[];
+}
+
+/** Which geographic unit the map draws. */
+export type MapLevel = "town" | "county";
+
+export interface County {
+  geoid: string;
+  name: string;
+  full_name: string;
+  land_area_m2: number;
+  water_area_m2: number;
+  latitude: number;
+  longitude: number;
+}
+
+/** Which question the news map answers. */
+export type NewsView = "about" | "published";
+
+export interface NewsWindow {
+  start: string;
+  end: string;
+  days: number;
+}
+
+export interface NewsCoverage {
+  view: NewsView;
+  include_mentioned: boolean;
+  window: NewsWindow | null;
+  town_values: Record<string, number>;
+  county_values: Record<string, number>;
+  breaks: number[];
+  county_breaks: number[];
+  caveat: string;
+}
+
+export interface NewsStory {
+  group_id: string;
+  title: string;
+  url: string;
+  published_at: string;
+  outlets: string[];
+  copies: number;
+  role: "primary" | "mentioned" | null;
+  evidence: string | null;
+  scope: string | null;
+  input_basis: "full_text" | "full_text_truncated" | "headline_only" | null;
+}
+
+export interface NewsStories {
+  geoid: string;
+  view: NewsView;
+  total: number;
+  stories: NewsStory[];
+}
+
+export interface NewsSummary {
+  window: NewsWindow | null;
+  ingested_at: string | null;
+  counts: {
+    stories: number;
+    outlets: number;
+    text: Record<string, number>;
+    groups: number;
+    merged_copies: number;
+    geotag_runs: Record<string, number>;
+    geotag_cost_usd: number;
+    tagged_places: number;
+  };
+  outlets: Record<string, number>;
+  uncatalogued_outlets: string[];
+  unverified_home_towns: string[];
+  top_unresolved_places: [string, number][];
+  caveat: string;
+}
+
+/** A place picked on the map. */
+export interface SelectedPlace {
+  geoid: string;
+  name: string;
+  level: MapLevel;
+}
+
+/** What a story is about, as Claude scoped it. "unknown" when untagged. */
+export type StoryScope = "local" | "regional" | "statewide" | "national" | "not_maine" | "unknown";
+
+export interface NetworkOutlet {
+  id: string;
+  domain: string;
+  home_town: string | null;
+  /** The home town's county-subdivision GEOID, when it resolves in Maine. */
+  home_geoid: string | null;
+  home_county: string | null;
+  reach: "statewide" | "local";
+  verified: boolean;
+  stories: number;
+  tagged_stories: number;
+}
+
+export interface NetworkPlace {
+  id: string;
+  geoid: string;
+  name: string;
+  kind: "town" | "county";
+  county_geoid: string;
+  county: string;
+  muni_type: MuniType | "county";
+  stories: number;
+}
+
+export interface NetworkLink {
+  source: string;
+  target: string;
+  role: "primary" | "mentioned";
+  scope: StoryScope;
+  stories: number;
+}
+
+/** Stories an outlet published about a county, counted once per story. */
+export interface NetworkCountyLink {
+  source: string;
+  county_geoid: string;
+  role: "primary" | "mentioned";
+  scope: StoryScope;
+  stories: number;
+}
+
+export interface NetworkData {
+  window: NewsWindow | null;
+  outlets: NetworkOutlet[];
+  places: NetworkPlace[];
+  links: NetworkLink[];
+  county_links: NetworkCountyLink[];
+  tagged_groups: number;
+  total_groups: number;
+  caveat: string;
+}

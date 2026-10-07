@@ -24,6 +24,14 @@ Design rules, all of them load-bearing:
 
 from src.query.agent import QueryAgent
 from src.query.schemas import Answer, SurveyNote
-from src.query.store import JsonlQueryStore, QueryStore
+from src.query.store import ArcGISQueryStore, JsonlQueryStore, QueryStore, build_query_store
 
-__all__ = ["Answer", "JsonlQueryStore", "QueryAgent", "QueryStore", "SurveyNote"]
+__all__ = [
+    "Answer",
+    "ArcGISQueryStore",
+    "JsonlQueryStore",
+    "QueryAgent",
+    "QueryStore",
+    "SurveyNote",
+    "build_query_store",
+]

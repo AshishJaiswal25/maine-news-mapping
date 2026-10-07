@@ -13,7 +13,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -58,26 +58,81 @@ class Settings(BaseSettings):
     # --- Database ------------------------------------------------------------
     database_url: str = "postgresql+psycopg://mnem:mnem@localhost:5433/mnem"
 
+    # --- Media Cloud ---------------------------------------------------------
+    # Open news archive, administered by a consortium including Northeastern.
+    # Free key from https://search.mediacloud.org/.
+    mediacloud_api_key: str = ""
+    # "Maine, United States - State & Local". Every query is scoped to this, so
+    # a national paper mentioning a Maine town cannot enter a result.
+    mediacloud_collection_id: int = 38381370
+    # Media Cloud withholds article text from unprivileged keys (403 on
+    # `expanded`). Flip this once researcher text access is granted: ingest then
+    # stores Media Cloud's own text and the URL fetcher skips those stories.
+    mediacloud_text_access: bool = False
+
+    # --- News pipeline -------------------------------------------------------
+    # The headline/article pipeline behind the news map. Separate from the
+    # outlet registry: these rows describe what was published, not who exists.
+    news_window_days: int = Field(default=7, ge=1, le=90)
+    news_geotag_model: str = "claude-opus-5-5"
+    news_geotag_effort: Effort = Effort.MEDIUM
+    # A whole-window geotag is one batch. The ceiling is checked against the
+    # pre-run estimate, so an unexpectedly large window stops before spending.
+    news_geotag_cost_ceiling_usd: float = Field(default=60.0, gt=0)
+    # Article fetching. One request per domain at a time, with a pause, because
+    # these are small newsrooms' servers and we are a research crawler.
+    news_fetch_concurrency: int = Field(default=8, ge=1, le=32)
+    news_fetch_domain_delay_s: float = Field(default=1.0, ge=0.0)
+    news_fetch_timeout_s: float = Field(default=20.0, gt=0)
+    # Where the news database lives. Unset means data/news/news.db; a deploy
+    # points this at its text-free snapshot.
+    news_db_path: Path | None = None
+
+    # --- Public question limits ----------------------------------------------
+    # A deployed /ask can be called by anyone and every call is billed. Off by
+    # default locally; set both on a public deploy.
+    ask_enabled: bool = True
+    ask_daily_budget_usd: float | None = Field(default=None, gt=0)
+    ask_rate_limit_per_hour: int = Field(default=0, ge=0)
+
     # --- Census --------------------------------------------------------------
     census_api_key: str = ""
     acs_year: int = Field(default=2022, ge=2009)
     tiger_year: int = Field(default=2023, ge=2010)
 
-    # --- ArcGIS Enterprise ---------------------------------------------------
-    # No default: a misconfigured run must fail loudly rather than quietly
-    # write into somebody else's portal.
-    arcgis_portal_url: str = ""
-    arcgis_username: str = ""
-    arcgis_password: str = ""
+    # --- ArcGIS Online -------------------------------------------------------
+    arcgis_org_url: str = "https://www.arcgis.com"
+    # Two non-interactive credentials, either of which is sufficient. An
+    # unattended sweep cannot complete an interactive OAuth sign-in, and which
+    # of these an institutional organisation permits is a local decision.
+    arcgis_api_key: str = ""
+    arcgis_client_id: str = ""
+    arcgis_client_secret: str = ""
+    # Layer key -> feature service URL, including the layer index. The model
+    # passes a key from this map and never a URL of its own composition.
+    arcgis_feature_services: dict[str, str] = Field(default_factory=dict)
+    arcgis_geocode_url: str = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer"
+
+    # Where the read side gets outlets from. "jsonl" reads what our own agent
+    # collected; "arcgis" reads layers someone else maintains.
+    read_source: Literal["jsonl", "arcgis"] = "jsonl"
+
+    # Maps our field names onto the layer's column names, e.g.
+    # {"name": "OUTLET_NAME", "municipality_geoid": "GEOID"}. Config rather than
+    # code because the schema of a layer we do not own is not ours to assume,
+    # and it will differ between the layers we read.
+    arcgis_field_map: dict[str, str] = Field(default_factory=dict)
+
+    # What the outlet layer claims to cover, as free text, e.g.
+    # "Washington and Hancock counties". Declared rather than inferred: a layer
+    # holding one row for a county does not mean that county was surveyed, and
+    # guessing would let the map report a gap in someone's data as a finding
+    # about Maine. Left unset, answers report that coverage is unknown.
+    arcgis_coverage_scope: str = ""
+
     arcgis_folder: str = "maine-news-ecosystem"
     # Hosted feature service names must be unique within the org.
     arcgis_service_prefix: str = "mnem"
-    # Enterprise MCP catalog endpoint, typically https://<host>/server/platform/mcp.
-    # Kept separate from arcgis_portal_url rather than derived: the portal and
-    # server components are not reliably on the same host or path prefix.
-    arcgis_mcp_url: str = ""
-    # Only disable for a self-signed dev deployment, never in production.
-    arcgis_verify_ssl: bool = True
 
     # --- Runtime -------------------------------------------------------------
     env: Literal["development", "test", "production"] = "development"
@@ -85,6 +140,16 @@ class Settings(BaseSettings):
     log_json: bool = False
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
+    # Origins the browser may call the API from. Defaults to the Vite dev
+    # server; a deployed frontend must be added explicitly rather than by
+    # widening this to "*", which would let any page issue billable questions.
+    api_cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    )
+    # Optional pattern for origins too numerous to list, such as a Vercel
+    # project's per-branch preview URLs. Anchor it: an unanchored pattern
+    # would admit any site whose name merely contains the project's.
+    api_cors_origin_regex: str | None = None
 
     # --- Collection guardrails ----------------------------------------------
     run_cost_ceiling_usd: float = Field(default=5.0, gt=0)
@@ -108,15 +173,29 @@ class Settings(BaseSettings):
                 raise ValueError(f"MNEM_MCP_SERVERS must be a JSON object, got {value!r}") from exc
         return value
 
+    @field_validator("arcgis_feature_services", "arcgis_field_map", mode="before")
+    @classmethod
+    def _parse_json_mapping(cls, value: Any, info: ValidationInfo) -> Any:
+        """Accept a JSON string from the environment as well as a real dict."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return {}
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                variable = f"MNEM_{(info.field_name or '').upper()}"
+                raise ValueError(f"{variable} must be a JSON object, got {value!r}") from exc
+        return value
+
     @model_validator(mode="after")
     def _check_cross_field_rules(self) -> Settings:
         """Cross-field checks.
 
         Deliberately a model validator rather than field validators: a field
-        validator only sees fields declared *before* it, so
-        ``arcgis_verify_ssl`` could not see ``env`` and the production TLS guard
-        silently never fired. Model validators see every field regardless of
-        declaration order.
+        validator only sees fields declared *before* it, so a rule spanning two
+        fields silently never fires when they are declared in the wrong order.
+        Model validators see every field regardless of declaration order.
         """
         # Boundaries change. Joining current ACS estimates onto older TIGER
         # geography silently drops or misattributes towns that were reorganized
@@ -127,8 +206,14 @@ class Settings(BaseSettings):
                 f"({self.acs_year}); demographics would be joined onto stale boundaries"
             )
 
-        if not self.arcgis_verify_ssl and self.env == "production":
-            raise ValueError("arcgis_verify_ssl cannot be disabled when env=production")
+        # Half a client-credential pair is always a configuration mistake, and
+        # it would otherwise surface as an opaque ArcGIS auth rejection much
+        # later, inside a sweep that has already spent budget.
+        if bool(self.arcgis_client_id) != bool(self.arcgis_client_secret):
+            missing = (
+                "MNEM_ARCGIS_CLIENT_SECRET" if self.arcgis_client_id else "MNEM_ARCGIS_CLIENT_ID"
+            )
+            raise ValueError(f"ArcGIS client credentials are incomplete; {missing} is unset")
 
         return self
 
@@ -170,29 +255,19 @@ class Settings(BaseSettings):
             )
         return self.anthropic_api_key
 
-    def require_arcgis(self) -> tuple[str, str, str]:
-        """Return (portal_url, username, password) or fail loudly."""
-        missing = [
-            name
-            for name, value in (
-                ("MNEM_ARCGIS_PORTAL_URL", self.arcgis_portal_url),
-                ("MNEM_ARCGIS_USERNAME", self.arcgis_username),
-                ("MNEM_ARCGIS_PASSWORD", self.arcgis_password),
-            )
-            if not value
-        ]
-        if missing:
-            raise RuntimeError("ArcGIS Enterprise is not configured; missing " + ", ".join(missing))
-        return self.arcgis_portal_url, self.arcgis_username, self.arcgis_password
+    def require_arcgis_client_credentials(self) -> tuple[str, str]:
+        """Return (client_id, client_secret) or fail loudly.
 
-    def require_arcgis_mcp_url(self) -> str:
-        """Return the Enterprise MCP catalog URL or fail loudly."""
-        if not self.arcgis_mcp_url:
+        Only reached when no API key is set, since an API key is already a
+        token and needs no exchange.
+        """
+        if not (self.arcgis_client_id and self.arcgis_client_secret):
             raise RuntimeError(
-                "MNEM_ARCGIS_MCP_URL is not set. It is normally "
-                "https://<enterprise-host>/server/platform/mcp - see the README."
+                "ArcGIS Online is not configured. Set MNEM_ARCGIS_API_KEY, or both "
+                "MNEM_ARCGIS_CLIENT_ID and MNEM_ARCGIS_CLIENT_SECRET. An interactive "
+                "OAuth sign-in is not usable here because sweeps run unattended."
             )
-        return self.arcgis_mcp_url
+        return self.arcgis_client_id, self.arcgis_client_secret
 
 
 settings = Settings()

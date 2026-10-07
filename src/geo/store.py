@@ -21,7 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.geo.schemas import MunicipalGeometry, Municipality
+from src.geo.schemas import County, CountyGeometry, MunicipalGeometry, Municipality
 from src.utils.config import REPO_ROOT
 from src.utils.logger import get_logger
 
@@ -32,6 +32,8 @@ DEFAULT_GEO_DIR = REPO_ROOT / "data" / "geo"
 MANIFEST_FILE = "manifest.json"
 MUNICIPALITIES_FILE = "municipalities.json"
 BOUNDARIES_FILE = "boundaries.geojson"
+COUNTIES_FILE = "counties.json"
+COUNTY_BOUNDARIES_FILE = "county_boundaries.geojson"
 
 
 class GeoManifest(BaseModel):
@@ -43,6 +45,8 @@ class GeoManifest(BaseModel):
     fetched_at: datetime
     municipality_count: int = Field(ge=0)
     geometry_count: int = Field(ge=0)
+    # Optional so a manifest written before counties existed still validates.
+    county_count: int = Field(default=0, ge=0)
     simplify_offset: float = Field(ge=0.0)
     source: str
 
@@ -79,6 +83,23 @@ class GeoStore:
     def boundaries_path(self) -> Path:
         return self.directory / BOUNDARIES_FILE
 
+    @property
+    def counties_path(self) -> Path:
+        return self.directory / COUNTIES_FILE
+
+    @property
+    def county_boundaries_path(self) -> Path:
+        return self.directory / COUNTY_BOUNDARIES_FILE
+
+    def has_counties(self) -> bool:
+        """Whether the coarser unit is available.
+
+        Separate from :meth:`is_ingested` so an older ingestion without
+        counties still reports the town level as usable rather than failing
+        wholesale.
+        """
+        return self.counties_path.exists() and self.county_boundaries_path.exists()
+
     def is_ingested(self) -> bool:
         return self.manifest_path.exists() and self.municipalities_path.exists()
 
@@ -90,6 +111,8 @@ class GeoStore:
         vintage: str,
         simplify_offset: float,
         source: str,
+        counties: list[County] | None = None,
+        county_geometries: list[CountyGeometry] | None = None,
     ) -> GeoManifest:
         """Write the boundary set and its manifest.
 
@@ -123,6 +146,35 @@ class GeoStore:
             json.dumps(feature_collection, sort_keys=True), encoding="utf-8"
         )
 
+        if counties is not None:
+            self.counties_path.write_text(
+                json.dumps(
+                    [c.model_dump(mode="json") for c in sorted(counties, key=lambda c: c.geoid)],
+                    indent=2,
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+        if county_geometries is not None:
+            self.county_boundaries_path.write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "id": g.geoid,
+                                "properties": {"geoid": g.geoid},
+                                "geometry": g.geometry,
+                            }
+                            for g in sorted(county_geometries, key=lambda g: g.geoid)
+                        ],
+                    },
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+
         manifest = GeoManifest(
             vintage=vintage,
             fetched_at=datetime.now(UTC),
@@ -130,6 +182,7 @@ class GeoStore:
             geometry_count=len(geometries),
             simplify_offset=simplify_offset,
             source=source,
+            county_count=len(counties or []),
         )
         self.manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
 
@@ -160,4 +213,19 @@ class GeoStore:
         if not self.boundaries_path.exists():
             raise GeoNotIngestedError(self.boundaries_path)
         collection: dict[str, Any] = json.loads(self.boundaries_path.read_text(encoding="utf-8"))
+        return collection
+
+    def read_counties(self) -> list[County]:
+        if not self.counties_path.exists():
+            raise GeoNotIngestedError(self.counties_path)
+        rows: list[dict[str, Any]] = json.loads(self.counties_path.read_text(encoding="utf-8"))
+        return [County.model_validate(row) for row in rows]
+
+    def read_county_boundaries(self) -> dict[str, Any]:
+        """The county FeatureCollection, for the coarser map view."""
+        if not self.county_boundaries_path.exists():
+            raise GeoNotIngestedError(self.county_boundaries_path)
+        collection: dict[str, Any] = json.loads(
+            self.county_boundaries_path.read_text(encoding="utf-8")
+        )
         return collection

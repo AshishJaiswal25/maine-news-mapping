@@ -1,0 +1,18 @@
+# What the deployed read API imports, and nothing else. The full
+# requirements.txt also carries the GIS and ingest stack (geopandas, pyproj,
+# trafilatura, SQLAlchemy...), which the API never loads and which would
+# triple the image and its memory on a 512 MB free instance.
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+structlog>=24.4.0
+tenacity>=9.0.0
+httpx2>=0.1.0
+langgraph>=0.3.0
+langgraph-checkpoint-postgres>=1.0.6
+psycopg[binary]>=3.2.3
+langchain-core>=0.3.29
+langchain-anthropic>=0.3.0
+mediacloud>=4.0.0

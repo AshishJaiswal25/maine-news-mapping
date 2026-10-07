@@ -95,16 +95,49 @@ class Municipality(BaseModel):
         return self.muni_type not in (MuniType.UNORGANIZED, MuniType.GORE)
 
 
-class MunicipalGeometry(BaseModel):
-    """A municipality's boundary, as a GeoJSON geometry.
+class County(BaseModel):
+    """One Maine county.
 
-    Kept out of :class:`Municipality` so attribute queries stay cheap. Stored
-    at reduced precision: see ``tiger.fetch_geometries``.
+    The coarser of the two units this project draws. Counties are too broad to
+    locate a news desert - a single Maine county spans dozens of towns - but
+    they are the unit most external datasets publish at, including the Medill
+    State of Local News figures, so they are what our results get benchmarked
+    against.
+
+    ``geoid`` is the first five digits of every subdivision GEOID inside it,
+    which is what makes rolling town values up to counties a string slice
+    rather than a spatial join.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    geoid: str = Field(min_length=5, max_length=5)
+    name: str = Field(description='Bare name, e.g. "Washington".')
+    full_name: str = Field(description='Name with its form, e.g. "Washington County".')
+    land_area_m2: int = Field(default=0, ge=0)
+    water_area_m2: int = Field(default=0, ge=0)
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+
+    @field_validator("geoid")
+    @classmethod
+    def _geoid_is_digits(cls, value: str) -> str:
+        if not value.isdigit():
+            raise ValueError(f"county geoid must be 5 digits, got {value!r}")
+        return value
+
+
+class BoundaryGeometry(BaseModel):
+    """A boundary polygon keyed by a Census GEOID.
+
+    Kept out of the attribute models so attribute queries stay cheap: a ranked
+    answer needs 529 rows and no geometry, a choropleth needs the geometry once
+    and then never again.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    geoid: str = Field(min_length=10, max_length=10)
+    geoid: str
     geometry: dict[str, Any] = Field(description="GeoJSON Polygon or MultiPolygon.")
 
     @field_validator("geometry")
@@ -114,6 +147,24 @@ class MunicipalGeometry(BaseModel):
         if kind not in ("Polygon", "MultiPolygon"):
             raise ValueError(f"expected a Polygon or MultiPolygon geometry, got {kind!r}")
         return value
+
+
+class MunicipalGeometry(BoundaryGeometry):
+    """A municipality's boundary. Stored at reduced precision, see
+    ``tiger.fetch_geometries``."""
+
+    geoid: str = Field(min_length=10, max_length=10)
+
+
+class CountyGeometry(BoundaryGeometry):
+    """A county's boundary.
+
+    A separate model rather than a loosened MunicipalGeometry: the GEOID length
+    is what distinguishes the two units, and relaxing it would let a county id
+    reach a municipality-keyed join unnoticed.
+    """
+
+    geoid: str = Field(min_length=5, max_length=5)
 
 
 class NameMatch(BaseModel):
