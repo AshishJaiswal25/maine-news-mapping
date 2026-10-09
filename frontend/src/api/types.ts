@@ -166,6 +166,9 @@ export interface NewsStory {
   evidence: string | null;
   scope: string | null;
   input_basis: "full_text" | "full_text_truncated" | "headline_only" | null;
+  /** Main topic id; null until the story has been classified. */
+  topic: string | null;
+  also_topics: string[];
 }
 
 export interface NewsStories {
@@ -187,11 +190,13 @@ export interface NewsSummary {
     geotag_runs: Record<string, number>;
     geotag_cost_usd: number;
     tagged_places: number;
+    topic_runs: Record<string, number>;
   };
   outlets: Record<string, number>;
   uncatalogued_outlets: string[];
   unverified_home_towns: string[];
   top_unresolved_places: [string, number][];
+  topics: { id: string; label: string; short: string }[];
   caveat: string;
 }
 
@@ -234,6 +239,8 @@ export interface NetworkLink {
   target: string;
   role: "primary" | "mentioned";
   scope: StoryScope;
+  /** The story's main topic id, or "unclassified". */
+  topic: string;
   stories: number;
 }
 
@@ -242,6 +249,26 @@ export interface NetworkCountyLink {
   source: string;
   county_geoid: string;
   role: "primary" | "mentioned";
+  scope: StoryScope;
+  topic: string;
+  stories: number;
+}
+
+/** One topic, with its story count split by scope so scope filters stay exact. */
+export interface NetworkTopic {
+  id: string;
+  label: string;
+  /** A two-word form of the label, for column headers. */
+  short: string;
+  covers: string;
+  stories: number;
+  by_scope: Partial<Record<StoryScope, number>>;
+}
+
+/** Stories an outlet published with this main topic and scope, counted once each. */
+export interface NetworkOutletTopic {
+  source: string;
+  topic: string;
   scope: StoryScope;
   stories: number;
 }
@@ -252,6 +279,8 @@ export interface NetworkData {
   places: NetworkPlace[];
   links: NetworkLink[];
   county_links: NetworkCountyLink[];
+  topics: NetworkTopic[];
+  outlet_topics: NetworkOutletTopic[];
   tagged_groups: number;
   total_groups: number;
   caveat: string;

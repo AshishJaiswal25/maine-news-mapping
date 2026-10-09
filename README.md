@@ -194,16 +194,23 @@ The interface opens on a second mode, **News map**: every story Media Cloud inde
 .venv/bin/python main.py news run                 # ingest, fetch article text, dedup (free)
 .venv/bin/python main.py news geotag --sample 20  # tag a few directly; check quality and cost
 .venv/bin/python main.py news geotag              # tag the rest in one Message Batch (half price)
+.venv/bin/python main.py news topics              # topics for stories geotagged before topics existed
 .venv/bin/python main.py news status              # counts, and what needs a human look
+.venv/bin/python main.py news export              # stories, places and copies as CSV (no article text)
 ```
 
 - **Ingest** pulls the "Maine, United States - State & Local" collection for the window, skipping the New Hampshire papers Media Cloud files there.
 - **Text**: Media Cloud withholds article text from ordinary keys, so each URL is fetched and extracted with trafilatura - robots.txt honoured, one request per domain at a time. Paywalled or blocked pages are recorded as such and geotagged from the headline, and the interface labels them. Once Media Cloud grants text access, set `MNEM_MEDIACLOUD_TEXT_ACCESS=true` and ingest stores its text instead.
 - **Dedup** merges copies of one story (same URL, same or near-identical headline, near-identical body), keeping every outlet that ran it.
 - **Geotag** asks Claude (`MNEM_NEWS_GEOTAG_MODEL`, default Opus 5.5) which Maine places each story is about, as primary subject or passing mention, with a quote as evidence. The gazetteer checks every name against the Census subdivisions, county included; anything it rejects is kept for review, never mapped. A pre-run estimate is checked against `MNEM_NEWS_GEOTAG_COST_CEILING_USD`.
+- **Topics** come from the same call: one main topic per story and up to three secondary ones, from ten local information needs (public safety, health, schools, transportation, jobs and housing, environment, community services and events, local government and elections, sports and recreation, community life) plus "other". The list and its wording live in `src/prompts/topic_prompts.py`. Stories geotagged before topics existed get them from `news topics`, which uses the same model, effort and story text; both commands share one spend ledger and one cap.
 
 Two views: **Written about** counts each distinct story once at the places it is about; **Published from** counts each outlet's copy at the outlet's home town (`src/news/outlets.py`, where unverified home towns are flagged). Click a place for the stories behind its count.
 Counts describe Media Cloud's index, not every newsroom in Maine - the banner says so.
+
+The **Ask** tab answers plain-language questions from the same stories: what the news was in a town, which towns had the most or no stories (for a topic or a county), what an outlet covers. Those answers draw their counts on the map and carry the window's caveat; questions about who an outlet is still go to the reviewed registry, and older news to a live Media Cloud search. The four news tools are in `src/query/news_fetches.py`.
+
+The **Network** tab filters the outlet-to-place graph, the flow view and the table by topic, and adds a **Topics** view: an outlet-by-topic matrix showing what each newsroom covered, as counts or as each outlet's share of its own stories. Every count uses a story's main topic only, so a story is never counted twice; secondary topics appear on each story.
 
 The basemap is OpenStreetMap, which needs no credential.
 Switching to an Esri basemap is one line once an API key exists.

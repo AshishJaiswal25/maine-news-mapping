@@ -8,6 +8,8 @@ re-runnable on its own and none repeats the work of the one before it:
     group_members  which copies dedup merged into one story
     geotag_runs    one Claude call per story group, with its usage and cost
     geotags        the places a run found that the gazetteer could resolve
+    topic_runs     one topic classification per story group
+    story_topics   the main topic and any secondary topics it found
 
 Failures are rows, not absences. A paywalled article, a robots.txt refusal and
 a place name the gazetteer could not resolve are all recorded with the reason,
@@ -91,6 +93,32 @@ CREATE TABLE IF NOT EXISTS geotags (
     PRIMARY KEY (group_id, geoid)
 );
 CREATE INDEX IF NOT EXISTS idx_geotags_geoid ON geotags(geoid);
+
+-- Topics normally come from the geotag call itself (via = 'geotag', cost
+-- carried by geotag_runs); groups geotagged before topics existed get them from
+-- a topics-only call (via = 'topics', cost recorded here).
+CREATE TABLE IF NOT EXISTS topic_runs (
+    group_id       TEXT PRIMARY KEY,
+    status         TEXT NOT NULL,      -- ok | refused | errored
+    via            TEXT NOT NULL,      -- geotag | topics
+    model          TEXT NOT NULL,
+    input_basis    TEXT NOT NULL,
+    raw            TEXT,
+    input_tokens   INTEGER NOT NULL DEFAULT 0,
+    output_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd       REAL NOT NULL DEFAULT 0,
+    batch_id       TEXT,
+    tagged_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS story_topics (
+    group_id    TEXT NOT NULL,
+    topic       TEXT NOT NULL,
+    role        TEXT NOT NULL,          -- main | also
+    PRIMARY KEY (group_id, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_story_topics_topic ON story_topics(topic);
 
 CREATE TABLE IF NOT EXISTS meta (
     key    TEXT PRIMARY KEY,
@@ -181,7 +209,15 @@ class NewsStore:
     def clear_window(self) -> None:
         """Drop every row. Used when re-ingesting a different window."""
         with self._connect() as conn:
-            for table in ("geotags", "geotag_runs", "group_members", "article_texts", "stories"):
+            for table in (
+                "story_topics",
+                "topic_runs",
+                "geotags",
+                "geotag_runs",
+                "group_members",
+                "article_texts",
+                "stories",
+            ):
                 conn.execute(f"DELETE FROM {table}")
 
     # --- article text ----------------------------------------------------------
@@ -236,7 +272,7 @@ class NewsStore:
             )
             # Tags for groups that no longer exist would be counted on the map
             # against stories now owned by a different group.
-            for table in ("geotags", "geotag_runs"):
+            for table in ("geotags", "geotag_runs", "story_topics", "topic_runs"):
                 conn.execute(
                     f"DELETE FROM {table} WHERE group_id NOT IN "
                     "(SELECT DISTINCT group_id FROM group_members)"
@@ -306,6 +342,68 @@ class NewsStore:
             rows = conn.execute("SELECT * FROM geotags").fetchall()
         return [dict(row) for row in rows]
 
+    # --- topics ----------------------------------------------------------------
+
+    def groups_needing_topics(self) -> list[str]:
+        """Geotagged groups with no topics yet: the backfill's work list.
+
+        Groups not yet geotagged are left out on purpose. The geotag call
+        classifies them too, so a topics-only call now would be paid twice.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT g.group_id FROM geotag_runs g "
+                "LEFT JOIN topic_runs t ON t.group_id = g.group_id AND t.status = 'ok' "
+                "WHERE g.status = 'ok' AND t.group_id IS NULL "
+                "AND g.group_id IN (SELECT group_id FROM group_members) "
+                "ORDER BY g.group_id"
+            ).fetchall()
+        return [row["group_id"] for row in rows]
+
+    def save_topics(self, run: dict[str, Any], main: str | None, also: list[str]) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM story_topics WHERE group_id = ?", (run["group_id"],))
+            conn.execute(
+                "INSERT INTO topic_runs"
+                "(group_id, status, via, model, input_basis, raw, input_tokens, output_tokens, "
+                "cache_read_tokens, cost_usd, batch_id, tagged_at) "
+                "VALUES (:group_id, :status, :via, :model, :input_basis, :raw, :input_tokens, "
+                ":output_tokens, :cache_read_tokens, :cost_usd, :batch_id, :tagged_at) "
+                "ON CONFLICT(group_id) DO UPDATE SET status = excluded.status, "
+                "via = excluded.via, model = excluded.model, "
+                "input_basis = excluded.input_basis, raw = excluded.raw, "
+                "input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, "
+                "cache_read_tokens = excluded.cache_read_tokens, cost_usd = excluded.cost_usd, "
+                "batch_id = excluded.batch_id, tagged_at = excluded.tagged_at",
+                run,
+            )
+            if main is not None:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO story_topics(group_id, topic, role) VALUES (?, ?, ?)",
+                    [(run["group_id"], main, "main")]
+                    + [(run["group_id"], topic, "also") for topic in also],
+                )
+
+    def topic_runs(self) -> dict[str, dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM topic_runs").fetchall()
+        return {row["group_id"]: dict(row) for row in rows}
+
+    def story_topics(self) -> dict[str, dict[str, Any]]:
+        """group_id -> {"main": topic, "also": [topics]} for classified groups."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT group_id, topic, role FROM story_topics ORDER BY group_id, topic"
+            ).fetchall()
+        topics: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            entry = topics.setdefault(row["group_id"], {"main": None, "also": []})
+            if row["role"] == "main":
+                entry["main"] = row["topic"]
+            else:
+                entry["also"].append(row["topic"])
+        return topics
+
     # --- spend ledger ----------------------------------------------------------
 
     def add_spend(self, usd: float) -> None:
@@ -313,10 +411,12 @@ class NewsStore:
         self.set_meta("geotag_spent_usd", self.spent_usd() + usd)
 
     def spent_usd(self) -> float:
-        """Total geotag spend for this database, including runs since deleted."""
+        """Total model spend for this database (geotags and topics), including
+        runs since deleted. One ledger, so one cap covers both calls."""
         with self._connect() as conn:
             recorded = conn.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM geotag_runs"
+                "SELECT (SELECT COALESCE(SUM(cost_usd), 0) FROM geotag_runs) "
+                "+ (SELECT COALESCE(SUM(cost_usd), 0) FROM topic_runs)"
             ).fetchone()[0]
         return max(float(self.get_meta("geotag_spent_usd", 0.0)), float(recorded))
 
@@ -346,4 +446,10 @@ class NewsStore:
                 },
                 "geotag_cost_usd": round(self.spent_usd(), 4),
                 "tagged_places": one("SELECT COUNT(*) FROM geotags"),
+                "topic_runs": {
+                    row["status"]: row["n"]
+                    for row in conn.execute(
+                        "SELECT status, COUNT(*) AS n FROM topic_runs GROUP BY status"
+                    )
+                },
             }

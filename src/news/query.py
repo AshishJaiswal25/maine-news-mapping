@@ -28,16 +28,20 @@ from src.geo import Gazetteer, GeoStore
 from src.geo.schemas import Municipality
 from src.news.outlets import outlet_for
 from src.news.store import NewsStore
+from src.prompts.topic_prompts import TOPICS
 from src.utils.config import MAINE_STATE_FIPS
 
 View = Literal["about", "published"]
+
+# The main topic of a geotagged story whose topics have not been classified yet.
+UNCLASSIFIED = "unclassified"
 
 CAVEAT = (
     "Counts come from Media Cloud's index of Maine outlets for this window, not from "
     "every newsroom in Maine. Media Cloud indexes larger outlets thoroughly and many "
     "small weeklies not at all, so a town with no stories here may still have local "
-    "news. Places were tagged by Claude from article text (or the headline where text "
-    "was unavailable) and checked against Census boundaries."
+    "news. Places and topics were tagged by Claude from article text (or the headline "
+    "where text was unavailable); places were checked against Census boundaries."
 )
 
 
@@ -65,17 +69,26 @@ def coverage(
     *,
     include_mentioned: bool = False,
     municipalities: list[Municipality] | None = None,
+    topic: str | None = None,
 ) -> dict[str, Any]:
+    """Per-town and per-county counts; ``topic`` keeps stories with that main topic."""
     municipalities = municipalities or GeoStore().read_municipalities()
     gazetteer = Gazetteer(municipalities)
     towns: dict[str, set[str] | int] = {}
     counties: dict[str, set[str] | int] = {}
+    keep_group: set[str] | None = None
+    if topic is not None:
+        keep_group = {
+            group_id for group_id, entry in store.story_topics().items() if entry["main"] == topic
+        }
 
     if view == "about":
         town_groups: dict[str, set[str]] = defaultdict(set)
         county_groups: dict[str, set[str]] = defaultdict(set)
         for tag in store.geotags():
             if tag["role"] != "primary" and not include_mentioned:
+                continue
+            if keep_group is not None and tag["group_id"] not in keep_group:
                 continue
             if len(tag["geoid"]) == 10:
                 town_groups[tag["geoid"]].add(tag["group_id"])
@@ -88,7 +101,14 @@ def coverage(
         }
     else:
         copies: dict[str, int] = defaultdict(int)
+        group_of = (
+            {m["id"]: g["group_id"] for g in store.groups() for m in g["members"]}
+            if keep_group is not None
+            else {}
+        )
         for story in store.stories():
+            if keep_group is not None and group_of.get(story["id"]) not in keep_group:
+                continue
             geoid, _ = home_geoid(story["domain"], gazetteer)
             if geoid:
                 copies[geoid] += 1
@@ -101,6 +121,7 @@ def coverage(
     return {
         "view": view,
         "include_mentioned": include_mentioned,
+        "topic": topic,
         "window": store.get_meta("window"),
         "town_values": towns,
         "county_values": counties,
@@ -142,6 +163,7 @@ def stories_for(
     """The stories behind one place's count, newest first."""
     groups = {group["group_id"]: group for group in store.groups()}
     runs = store.geotag_runs()
+    topics = store.story_topics()
     is_county = len(geoid) == 5
     rows: list[dict[str, Any]] = []
 
@@ -162,7 +184,7 @@ def stories_for(
             group = groups.get(group_id)
             if group is None:
                 continue
-            rows.append(_story_payload(group, runs.get(group_id), tag))
+            rows.append(_story_payload(group, runs.get(group_id), tag, topics=topics))
     else:
         for group in groups.values():
             outlets_here = [
@@ -172,7 +194,11 @@ def stories_for(
                 and (home == geoid or (is_county and _county_of(home) == geoid))
             ]
             if outlets_here:
-                rows.append(_story_payload(group, runs.get(group["group_id"]), None, outlets_here))
+                rows.append(
+                    _story_payload(
+                        group, runs.get(group["group_id"]), None, outlets_here, topics=topics
+                    )
+                )
 
     rows.sort(key=lambda row: row["published_at"], reverse=True)
     return {"geoid": geoid, "view": view, "total": len(rows), "stories": rows[:limit]}
@@ -183,9 +209,12 @@ def _story_payload(
     run: dict[str, Any] | None,
     tag: dict[str, Any] | None,
     members: list[dict[str, Any]] | None = None,
+    *,
+    topics: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     canonical = group["canonical"]
     shown = members or group["members"]
+    topic = (topics or {}).get(group["group_id"])
     return {
         "group_id": group["group_id"],
         "title": canonical["title"],
@@ -197,6 +226,8 @@ def _story_payload(
         "evidence": tag["evidence"] if tag else None,
         "scope": run["scope"] if run else None,
         "input_basis": run["input_basis"] if run else None,
+        "topic": topic["main"] if topic else None,
+        "also_topics": topic["also"] if topic else [],
     }
 
 
@@ -223,6 +254,7 @@ def summary(store: NewsStore) -> dict[str, Any]:
         "uncatalogued_outlets": uncatalogued,
         "unverified_home_towns": unverified,
         "top_unresolved_places": sorted(unresolved.items(), key=lambda item: -item[1])[:25],
+        "topics": [{"id": t.id, "label": t.label, "short": t.short} for t in TOPICS],
         "caveat": CAVEAT,
     }
 
@@ -236,9 +268,15 @@ def network(
     """The outlet-to-place coverage graph, unfiltered.
 
     A link joins an outlet to a place it published stories about, broken down
-    by tag role and story scope so the interface can filter on both without
-    another request. ``stories`` counts distinct story groups: an outlet that
-    ran the same story twice covered the place once.
+    by tag role, story scope and main topic so the interface can filter on all
+    three without another request. ``stories`` counts distinct story groups: an
+    outlet that ran the same story twice covered the place once. A story has
+    exactly one role per place, one scope and one main topic, so summing link
+    rows over any of those never counts a story twice.
+
+    ``outlet_topics`` is what each outlet published, by main topic and scope,
+    whether or not a place was tagged. It is counted from the stories rather
+    than summed from links, which would count a story about two towns twice.
 
     Every town is returned, including those no story was tagged to. The
     interface decides whether to draw them; leaving them out here would make a
@@ -256,24 +294,42 @@ def network(
         for member in group["members"]:
             members_by_group[group["group_id"]].add(member["domain"])
             copies[member["domain"]] += 1
-    scopes = {gid: run["scope"] for gid, run in store.geotag_runs().items()}
+    runs = store.geotag_runs()
+    scopes = {gid: run["scope"] for gid, run in runs.items()}
+    main_topic = {gid: entry["main"] for gid, entry in store.story_topics().items()}
 
-    # (outlet, place, role, scope) -> distinct groups
-    link_groups: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
+    def topic_of(group_id: str) -> str:
+        return main_topic.get(group_id) or UNCLASSIFIED
+
+    # (outlet, place, role, scope, topic) -> distinct groups
+    link_groups: dict[tuple[str, str, str, str, str], set[str]] = defaultdict(set)
     # Same, rolled up to the subject county. Counted from the stories rather
     # than summed from town links: a story about Bangor and Brewer is one
     # Penobscot story, not two.
-    county_groups: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
+    county_groups: dict[tuple[str, str, str, str, str], set[str]] = defaultdict(set)
     place_groups: dict[str, set[str]] = defaultdict(set)
     outlet_groups: dict[str, set[str]] = defaultdict(set)
     for tag in store.geotags():
         scope = scopes.get(tag["group_id"]) or "unknown"
+        topic = topic_of(tag["group_id"])
         place_groups[tag["geoid"]].add(tag["group_id"])
         for domain in members_by_group.get(tag["group_id"], ()):
-            link_groups[(domain, tag["geoid"], tag["role"], scope)].add(tag["group_id"])
+            link_groups[(domain, tag["geoid"], tag["role"], scope, topic)].add(tag["group_id"])
             county = _county_of(tag["geoid"])
-            county_groups[(domain, county, tag["role"], scope)].add(tag["group_id"])
+            county_groups[(domain, county, tag["role"], scope, topic)].add(tag["group_id"])
             outlet_groups[domain].add(tag["group_id"])
+
+    # (outlet, topic, scope) -> stories, over every geotagged story the outlet ran.
+    outlet_topic_groups: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    # topic -> scope -> stories. A story has one scope, so summing scopes is exact.
+    topic_scopes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for group_id, run in runs.items():
+        if run["status"] != "ok":
+            continue
+        topic, scope = topic_of(group_id), run["scope"] or "unknown"
+        topic_scopes[topic][scope] += 1
+        for domain in members_by_group.get(group_id, ()):
+            outlet_topic_groups[(domain, topic, scope)].add(group_id)
 
     outlets = []
     for domain, count in sorted(copies.items(), key=lambda item: -item[1]):
@@ -325,12 +381,34 @@ def network(
             "target": f"p:{geoid}",
             "role": role,
             "scope": scope,
+            "topic": topic,
             "stories": len(groups),
         }
-        for (domain, geoid, role, scope), groups in sorted(link_groups.items())
+        for (domain, geoid, role, scope, topic), groups in sorted(link_groups.items())
     ]
 
-    runs = store.geotag_runs()
+    def topic_entry(topic_id: str, label: str, short: str, covers: str) -> dict[str, Any]:
+        by_scope = dict(sorted(topic_scopes.get(topic_id, {}).items()))
+        return {
+            "id": topic_id,
+            "label": label,
+            "short": short,
+            "covers": covers,
+            "stories": sum(by_scope.values()),
+            "by_scope": by_scope,
+        }
+
+    topics = [topic_entry(t.id, t.label, t.short, t.covers) for t in TOPICS]
+    if topic_scopes.get(UNCLASSIFIED):
+        topics.append(
+            topic_entry(
+                UNCLASSIFIED,
+                "Not yet classified",
+                "Unclassified",
+                "geotagged before topics were added",
+            )
+        )
+
     return {
         "window": store.get_meta("window"),
         "outlets": outlets,
@@ -342,9 +420,15 @@ def network(
                 "county_geoid": county,
                 "role": role,
                 "scope": scope,
+                "topic": topic,
                 "stories": len(groups),
             }
-            for (domain, county, role, scope), groups in sorted(county_groups.items())
+            for (domain, county, role, scope, topic), groups in sorted(county_groups.items())
+        ],
+        "topics": topics,
+        "outlet_topics": [
+            {"source": f"o:{domain}", "topic": topic, "scope": scope, "stories": len(groups)}
+            for (domain, topic, scope), groups in sorted(outlet_topic_groups.items())
         ],
         "tagged_groups": sum(1 for run in runs.values() if run["status"] == "ok"),
         "total_groups": store.counts()["groups"],

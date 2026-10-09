@@ -9,21 +9,30 @@
  * The table view is not an afterthought: identity on the canvas is carried by
  * position and colour, and a reader who cannot use either still needs every
  * link, so the same filtered graph is always one click away as rows.
+ *
+ * The topics view answers a different question from the graph - not where an
+ * outlet's stories are about, but what they are about - as an outlet x topic
+ * matrix shaded on the same one-hue ramp the graph uses for coverage.
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { ApiError, fetchNewsNetwork, fetchNewsStories } from "../api/client";
-import type { NetworkData, NewsStories } from "../api/types";
+import type { NetworkData, NetworkTopic, NewsStories } from "../api/types";
 import { ControlsPanel } from "./ControlsPanel";
 import {
   type BuiltGraph,
+  DARK_RAMP,
   DEFAULT_CONTROLS,
   type GraphNode,
+  type MatrixRow,
   NODE_COLOURS,
   type NetworkControls,
+  type TopicMatrix,
   buildGraph,
+  buildTopicMatrix,
   neighbours,
+  rampFor,
 } from "./graph";
 import { FlowCanvas } from "./FlowCanvas";
 import { type BuiltFlow, FLOW_COLOURS, buildFlow } from "./flow";
@@ -50,6 +59,7 @@ function loadControls(): NetworkControls {
       },
       look: { ...DEFAULT_CONTROLS.look, ...saved.look },
       flow: { ...DEFAULT_CONTROLS.flow, ...saved.flow },
+      matrix: { ...DEFAULT_CONTROLS.matrix, ...saved.matrix },
     };
   } catch {
     return DEFAULT_CONTROLS;
@@ -70,6 +80,13 @@ function formatDate(value: string): string {
     ? value
     : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+const VIEWS = [
+  { id: "graph", label: "Graph" },
+  { id: "flow", label: "Flow" },
+  { id: "topics", label: "Topics" },
+  { id: "table", label: "Table" },
+] as const;
 
 const LEGEND = [
   { label: "Statewide outlet", colour: NODE_COLOURS.statewide, shape: "circle" },
@@ -144,6 +161,24 @@ export function NetworkView({ tabs, visible }: Props) {
         : { nodes: [], links: [], counties: [], total: 0, merged: 0 },
     [data, controls, countyNames],
   );
+  const matrix: TopicMatrix = useMemo(
+    () => (data ? buildTopicMatrix(data, controls) : { columns: [], rows: [], breaks: [] }),
+    [data, controls],
+  );
+  const topicsById = useMemo(
+    () => new Map((data?.topics ?? []).map((topic) => [topic.id, topic])),
+    [data],
+  );
+
+  // From a matrix cell or a drawer row: that outlet, that topic, in the graph.
+  const focusTopic = (outletId: string, topic: string) => {
+    setControls({
+      ...controls,
+      view: "graph",
+      hiddenTopics: (data?.topics ?? []).map((t) => t.id).filter((id) => id !== topic),
+    });
+    setSelectedId(outletId);
+  };
 
   const header = (
     <div className="nw-head">
@@ -204,7 +239,23 @@ export function NetworkView({ tabs, visible }: Props) {
               </span>
             </div>
           )}
-          {data && view !== "flow" && (
+          {data && view === "topics" && (
+            <div className="nw-stats">
+              <span>
+                <strong>{matrix.rows.length}</strong> outlets
+              </span>
+              <span>
+                <strong>{matrix.columns.length}</strong> topics
+              </span>
+              <span>
+                <strong>
+                  {matrix.columns.reduce((sum, c) => sum + c.inScope, 0).toLocaleString()}
+                </strong>{" "}
+                stories
+              </span>
+            </div>
+          )}
+          {data && view !== "flow" && view !== "topics" && (
             <div className="nw-stats">
               <span>
                 <strong>{stats.outlets}</strong> outlets
@@ -224,14 +275,14 @@ export function NetworkView({ tabs, visible }: Props) {
           )}
 
           <div className="nw-segmented nw-viewtoggle" role="radiogroup" aria-label="View">
-            {(["graph", "flow", "table"] as const).map((option) => (
-              <label key={option} className={view === option ? "is-on" : ""}>
+            {VIEWS.map((option) => (
+              <label key={option.id} className={view === option.id ? "is-on" : ""}>
                 <input
                   type="radio"
-                  checked={view === option}
-                  onChange={() => setControls({ ...controls, view: option })}
+                  checked={view === option.id}
+                  onChange={() => setControls({ ...controls, view: option.id })}
                 />
-                {option === "graph" ? "Graph" : option === "flow" ? "Flow" : "Table"}
+                {option.label}
               </label>
             ))}
           </div>
@@ -296,9 +347,17 @@ export function NetworkView({ tabs, visible }: Props) {
           />
         )}
 
-        {view === "table" && <LinkTable graph={graph} onSelect={setSelectedId} />}
+        {view === "topics" && (
+          <TopicMatrixView
+            matrix={matrix}
+            controls={controls}
+            onControls={setControls}
+            onSelect={setSelectedId}
+            onFocusTopic={focusTopic}
+          />
+        )}
 
-        {data && <p className="nw-caveat">{data.caveat}</p>}
+        {view === "table" && <LinkTable graph={graph} onSelect={setSelectedId} />}
       </main>
 
       {selected && view !== "flow" && (
@@ -306,7 +365,10 @@ export function NetworkView({ tabs, visible }: Props) {
           node={selected}
           related={neighbours(graph, selected.id)}
           includeMentioned={controls.links.mentions}
+          topicRow={matrix.rows.find((row) => row.outlet.id === selected.id)}
+          topicsById={topicsById}
           onSelect={setSelectedId}
+          onFocusTopic={focusTopic}
           onClose={() => setSelectedId(null)}
         />
       )}
@@ -366,13 +428,20 @@ function DetailDrawer({
   node,
   related,
   includeMentioned,
+  topicRow,
+  topicsById,
   onSelect,
+  onFocusTopic,
   onClose,
 }: {
   node: GraphNode;
   related: { node: GraphNode; value: number }[];
   includeMentioned: boolean;
+  /** The outlet's row of the topic matrix, under the same filters. */
+  topicRow: MatrixRow | undefined;
+  topicsById: Map<string, NetworkTopic>;
   onSelect: (id: string) => void;
+  onFocusTopic: (outletId: string, topic: string) => void;
   onClose: () => void;
 }) {
   const [stories, setStories] = useState<NewsStories | null>(null);
@@ -391,6 +460,19 @@ function DetailDrawer({
   }, [placeGeoid, includeMentioned]);
 
   const outlet = node.outlet;
+  const topicName = (id: string | null) => (id ? (topicsById.get(id)?.short ?? id) : null);
+  const outletTopics = (topicRow?.cells ?? [])
+    .filter((cell) => cell.count > 0)
+    .sort((a, b) => b.count - a.count);
+  // A place's topic mix, from its own story list: distinct stories, exact.
+  const placeTopics = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const story of stories?.stories ?? []) {
+      const key = story.topic ?? "unclassified";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [stories]);
   const kindLabel =
     node.kind === "outlet"
       ? outlet?.reach === "statewide"
@@ -458,10 +540,42 @@ function DetailDrawer({
         </>
       )}
 
+      {outlet && outletTopics.length > 0 && (
+        <>
+          <h3>Topics</h3>
+          <ul className="nw-related">
+            {outletTopics.map((cell) => (
+              <li key={cell.topic}>
+                <button
+                  type="button"
+                  onClick={() => onFocusTopic(node.id, cell.topic)}
+                  title={`Show only ${topicsById.get(cell.topic)?.label ?? cell.topic} in the graph`}
+                >
+                  <span>{topicsById.get(cell.topic)?.label ?? cell.topic}</span>
+                  <em>
+                    {cell.count} · {Math.round(cell.share * 100)}%
+                  </em>
+                  <b style={{ width: `${(cell.count / (outletTopics[0]?.count || 1)) * 100}%` }} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
       {placeGeoid && (
         <>
           <h3>Stories</h3>
           {!stories && <p className="nw-meta">Loading…</p>}
+          {placeTopics.length > 0 && (
+            <p className="nw-topic-mix">
+              {placeTopics.map(([topic, n]) => (
+                <span key={topic}>
+                  {topicName(topic) ?? "Unclassified"} <em>{n}</em>
+                </span>
+              ))}
+            </p>
+          )}
           {stories && stories.total === 0 && (
             <p className="nw-meta">No tagged story about this place in the indexed outlets.</p>
           )}
@@ -474,6 +588,17 @@ function DetailDrawer({
                 <span>
                   {formatDate(story.published_at.slice(0, 10))} · {story.outlets.join(", ")}
                   {story.role === "mentioned" ? " · mentioned" : ""}
+                  {story.topic && (
+                    <span
+                      className="nw-topic-tag"
+                      title={[story.topic, ...story.also_topics]
+                        .map((t) => topicsById.get(t)?.label ?? t)
+                        .join(" · ")}
+                    >
+                      {topicName(story.topic)}
+                      {story.also_topics.length > 0 && ` +${story.also_topics.length}`}
+                    </span>
+                  )}
                 </span>
               </li>
             ))}
@@ -684,6 +809,157 @@ function FlowWorkspace({
           </ul>
         </aside>
       </div>
+    </div>
+  );
+}
+
+function TopicMatrixView({
+  matrix,
+  controls,
+  onControls,
+  onSelect,
+  onFocusTopic,
+}: {
+  matrix: TopicMatrix;
+  controls: NetworkControls;
+  onControls: (next: NetworkControls) => void;
+  onSelect: (id: string) => void;
+  onFocusTopic: (outletId: string, topic: string) => void;
+}) {
+  const [hover, setHover] = useState<{
+    row: number;
+    col: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const measure = controls.matrix.measure;
+  const show = (value: number) =>
+    measure === "share" ? `${Math.round(value * 100)}%` : value.toLocaleString();
+
+  const point = (row: number, col: number, target: HTMLElement) => {
+    const rect = target.getBoundingClientRect();
+    setHover({ row, col, x: rect.left + rect.width / 2, y: rect.top });
+  };
+  const hovered = hover ? matrix.rows[hover.row] : undefined;
+  const hoveredCell = hover && hovered ? hovered.cells[hover.col] : undefined;
+  const hoveredColumn = hover ? matrix.columns[hover.col] : undefined;
+
+  return (
+    <div className="nw-matrix">
+      <div className="nw-flowbar">
+        <div className="nw-segmented" role="radiogroup" aria-label="Cell value">
+          {(
+            [
+              { value: "share", label: "Share of outlet's stories" },
+              { value: "count", label: "Story count" },
+            ] as const
+          ).map((option) => (
+            <label key={option.value} className={measure === option.value ? "is-on" : ""}>
+              <input
+                type="radio"
+                checked={measure === option.value}
+                onChange={() => onControls({ ...controls, matrix: { measure: option.value } })}
+              />
+              {option.label}
+            </label>
+          ))}
+        </div>
+        <div className="nw-legend-ramp nw-matrix-ramp" aria-hidden="true">
+          <span>{measure === "share" ? "smaller share" : "fewer"}</span>
+          <b />
+          <span>{measure === "share" ? "larger share" : "more stories"}</span>
+        </div>
+      </div>
+
+      <div className="nw-table-wrap" onScroll={() => setHover(null)}>
+        <table className="nw-table nw-matrix-table">
+          <thead>
+            <tr>
+              <th>Outlet</th>
+              {matrix.columns.map((column) => (
+                <th key={column.id} className="nw-col" title={`${column.label} (${column.covers})`}>
+                  <span>{column.short}</span>
+                  <small>{column.inScope.toLocaleString()}</small>
+                </th>
+              ))}
+              <th className="num">
+                <span>Stories</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody onMouseLeave={() => setHover(null)}>
+            {matrix.rows.map((row, r) => (
+              <tr key={row.outlet.id}>
+                <td>
+                  <button type="button" onClick={() => onSelect(row.outlet.id)}>
+                    <i
+                      style={{
+                        background:
+                          row.outlet.reach === "statewide"
+                            ? NODE_COLOURS.statewide
+                            : NODE_COLOURS.local,
+                      }}
+                    />
+                    {row.outlet.domain}
+                  </button>
+                </td>
+                {row.cells.map((cell, c) => {
+                  const value = cell[measure];
+                  const step =
+                    cell.count > 0
+                      ? DARK_RAMP.indexOf(
+                          rampFor(value, matrix.breaks) as (typeof DARK_RAMP)[number],
+                        )
+                      : -1;
+                  const column = matrix.columns[c];
+                  return (
+                    <td
+                      key={cell.topic}
+                      className={`nw-cell${step >= 2 ? " is-light" : ""}${cell.count ? "" : " is-empty"}`}
+                      style={step >= 0 ? { background: DARK_RAMP[step] } : undefined}
+                    >
+                      <button
+                        type="button"
+                        disabled={cell.count === 0}
+                        aria-label={`${row.outlet.domain}, ${column.label}: ${cell.count} stories, ${Math.round(cell.share * 100)}% of its stories in view`}
+                        onMouseEnter={(e) => point(r, c, e.currentTarget)}
+                        onFocus={(e) => point(r, c, e.currentTarget)}
+                        onBlur={() => setHover(null)}
+                        onClick={() => onFocusTopic(row.outlet.id, cell.topic)}
+                      >
+                        {cell.count > 0 ? show(value) : "·"}
+                      </button>
+                    </td>
+                  );
+                })}
+                <td className="num">{row.total.toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {matrix.rows.length === 0 && (
+          <div className="nw-empty">
+            Nothing matches these filters. Loosen a toggle on the left.
+          </div>
+        )}
+        <p className="nw-caveat">
+          Each story counts once, under its main topic. Outlet, scope and topic filters apply; the
+          region filter does not, because these counts include stories with no tagged place. Column
+          figures are distinct stories across all outlets. Click a cell to see that outlet&apos;s
+          stories on that topic in the graph.
+        </p>
+      </div>
+
+      {hover && hovered && hoveredCell && hoveredColumn && (
+        <div className="nw-tooltip" style={{ left: hover.x, top: hover.y }} role="tooltip">
+          <strong>{hovered.outlet.domain}</strong>
+          <span>{hoveredColumn.label}</span>
+          <span>
+            {hoveredCell.count.toLocaleString()} {hoveredCell.count === 1 ? "story" : "stories"} ·{" "}
+            {Math.round(hoveredCell.share * 100)}% of its {hovered.total.toLocaleString()} in view
+          </span>
+        </div>
+      )}
     </div>
   );
 }

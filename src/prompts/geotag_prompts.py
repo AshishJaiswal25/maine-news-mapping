@@ -9,6 +9,9 @@ it returns; the list makes a check failure rare, not unnecessary.
 
 Per-story content goes in the user message only, so nothing variable precedes
 the cache breakpoint.
+
+The same call classifies each story by topic (``src.prompts.topic_prompts``),
+so a story's places and topics come from one reading of it.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import Any
 
 from src.geo.gazetteer import MAINE_COUNTIES
 from src.geo.schemas import Municipality
+from src.prompts.topic_prompts import topic_rules, topics_property
 
 SCOPES = ("local", "regional", "statewide", "national", "not_maine")
 ROLES = ("primary", "mentioned")
@@ -27,7 +31,8 @@ MAX_ARTICLE_CHARS = 30_000
 
 _INSTRUCTIONS = """\
 You geotag Maine news stories for a research map of local news coverage across \
-Maine's municipalities. For each story you identify which Maine places it is about.
+Maine's municipalities. For each story you identify which Maine places it is about, \
+and what it is about.
 
 What to return:
 
@@ -67,8 +72,9 @@ Augusta unless the story is about Augusta itself.
 - When only a headline is available, tag only what the headline itself makes \
 clear.
 
-Maine county subdivisions, as "name | form | county":
 """
+
+_SUBDIVISIONS_HEADER = 'Maine county subdivisions, as "name | form | county":\n'
 
 
 def municipality_lines(municipalities: list[Municipality]) -> str:
@@ -82,7 +88,10 @@ def municipality_lines(municipalities: list[Municipality]) -> str:
 
 def geotag_system(municipalities: list[Municipality]) -> str:
     counties = ", ".join(sorted(MAINE_COUNTIES.values()))
-    return f"{_INSTRUCTIONS}{municipality_lines(municipalities)}\n\nMaine's counties: {counties}.\n"
+    return (
+        f"{_INSTRUCTIONS}{topic_rules()}\n{_SUBDIVISIONS_HEADER}"
+        f"{municipality_lines(municipalities)}\n\nMaine's counties: {counties}.\n"
+    )
 
 
 def geotag_user(
@@ -137,7 +146,8 @@ def output_schema() -> dict[str, Any]:
             "scope": {"type": "string", "enum": list(SCOPES)},
             "places": {"type": "array", "items": tagged("name")},
             "counties": {"type": "array", "items": tagged("county")},
+            "topics": topics_property(),
         },
-        "required": ["scope", "places", "counties"],
+        "required": ["scope", "places", "counties", "topics"],
         "additionalProperties": False,
     }

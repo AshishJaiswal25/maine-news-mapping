@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -31,6 +31,9 @@ from src.geo import Gazetteer, GeoStore, tiger
 from src.geo.store import GeoNotIngestedError
 from src.utils.config import settings
 from src.utils.logger import configure_logging, get_logger, log_path
+
+if TYPE_CHECKING:
+    from src.news.geotag import StoryTagger
 
 app = typer.Typer(
     add_completion=False,
@@ -626,28 +629,20 @@ def news_run(
     typer.echo("\nNext: python main.py news geotag --sample 20, then python main.py news geotag")
 
 
-@news_app.command("geotag")
-def news_geotag(
-    sample: Annotated[
-        int | None,
-        typer.Option("--sample", min=1, max=200, help="Tag N stories directly, to check quality."),
-    ] = None,
-    estimate_only: Annotated[
-        bool, typer.Option("--estimate", help="Print the cost estimate and stop.")
-    ] = False,
-    yes: Annotated[bool, typer.Option("--yes", help="Skip the spend confirmation.")] = False,
-    resume: Annotated[
-        bool, typer.Option("--resume", help="Collect a batch submitted earlier.")
-    ] = False,
+def _run_tagger(
+    tagger: StoryTagger,
+    *,
+    noun: str,
+    sample: int | None,
+    estimate_only: bool,
+    yes: bool,
+    resume: bool,
 ) -> None:
-    """Tag each distinct story with the Maine places it is about (Claude, paid)."""
-    configure_logging()
-    _require_geo()
-    from src.news.geotag import Geotagger
+    """Estimate, confirm, then tag: shared by ``news geotag`` and ``news topics``.
 
-    store = _news_store()
-    tagger = Geotagger(store, GeoStore().read_municipalities())
-
+    Both draw on one spend ledger and one cap (MNEM_NEWS_GEOTAG_COST_CEILING_USD).
+    """
+    store = tagger.store
     pending_batch = tagger.pending_batch()
     if resume or pending_batch:
         if not pending_batch:
@@ -666,20 +661,20 @@ def news_geotag(
 
     requests = tagger.prepare(limit=sample)
     if not requests:
-        typer.echo("Every story group is already tagged. Run `news dedup` after a new ingest.")
+        typer.echo(f"Nothing needs {noun}.")
         return
 
     est = tagger.estimate(requests, batch=sample is None)
     ceiling = settings.news_geotag_cost_ceiling_usd
     spent = store.counts()["geotag_cost_usd"]
     typer.echo(
-        f"{est['requests']} stories ({est['headline_only']} headline-only) with "
+        f"{est['requests']} stories ({est['headline_only']} headline-only) for {noun} with "
         f"{est['model']} at {est['effort']} effort, "
         f"{'batch (half price)' if est['batch'] else 'direct'}:"
     )
     typer.secho(
         f"  estimated ${est['low_usd']:.2f} - ${est['high_usd']:.2f} "
-        f"({est['output_basis']}; system prompt {est['system_tokens']} tokens, cached)",
+        f"({est['output_basis']}; system prompt {est['system_tokens']} tokens)",
         bold=True,
     )
     typer.echo(f"  spent so far ${spent:.2f} of the ${ceiling:.2f} cap")
@@ -717,7 +712,7 @@ def news_geotag(
         if not chunk:
             typer.secho(
                 f"Stopping: ${spent:.2f} spent, and the next story's worst case would pass the "
-                f"${ceiling:.2f} cap. {len(requests)} stories remain untagged.",
+                f"${ceiling:.2f} cap. {len(requests)} stories remain without {noun}.",
                 fg=typer.colors.YELLOW,
             )
             break
@@ -732,6 +727,72 @@ def news_geotag(
             bold=True,
         )
         requests = tagger.prepare()
+
+
+@news_app.command("geotag")
+def news_geotag(
+    sample: Annotated[
+        int | None,
+        typer.Option("--sample", min=1, max=200, help="Tag N stories directly, to check quality."),
+    ] = None,
+    estimate_only: Annotated[
+        bool, typer.Option("--estimate", help="Print the cost estimate and stop.")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Skip the spend confirmation.")] = False,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Collect a batch submitted earlier.")
+    ] = False,
+) -> None:
+    """Tag each distinct story with its Maine places and topics (Claude, paid)."""
+    configure_logging()
+    _require_geo()
+    from src.news.geotag import Geotagger
+
+    store = _news_store()
+    tagger = Geotagger(store, GeoStore().read_municipalities())
+    _run_tagger(
+        tagger,
+        noun="places and topics",
+        sample=sample,
+        estimate_only=estimate_only,
+        yes=yes,
+        resume=resume,
+    )
+    backlog = len(store.groups_needing_topics())
+    if backlog:
+        typer.echo(
+            f"\n{backlog} stories were geotagged before topics existed: "
+            "run `python main.py news topics` to classify them."
+        )
+
+
+@news_app.command("topics")
+def news_topics(
+    sample: Annotated[
+        int | None,
+        typer.Option("--sample", min=1, max=200, help="Classify N stories directly first."),
+    ] = None,
+    estimate_only: Annotated[
+        bool, typer.Option("--estimate", help="Print the cost estimate and stop.")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Skip the spend confirmation.")] = False,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Collect a batch submitted earlier.")
+    ] = False,
+) -> None:
+    """Classify already-geotagged stories by topic (Claude, paid). New stories
+    get topics from `news geotag` itself; this backfills the ones before them."""
+    configure_logging()
+    from src.news.topics import TopicTagger
+
+    _run_tagger(
+        TopicTagger(_news_store()),
+        noun="topics",
+        sample=sample,
+        estimate_only=estimate_only,
+        yes=yes,
+        resume=resume,
+    )
 
 
 @news_app.command("snapshot")
@@ -787,6 +848,23 @@ def news_snapshot(
         f"Wrote {snapshot_db} ({size_mb:.1f} MB, no article text) and {copied} geo files.",
         bold=True,
     )
+
+
+@news_app.command("export")
+def news_export(
+    out: Annotated[
+        str, typer.Option("--out", help="Directory to write the CSV files to.")
+    ] = "data/news/export",
+) -> None:
+    """Write stories, their places and every outlet copy as CSV (no article text)."""
+    _require_geo()
+    from pathlib import Path
+
+    from src.news.export import export_csv
+
+    counts = export_csv(_news_store(), Path(out), GeoStore().read_municipalities())
+    for name, rows in counts.items():
+        typer.echo(f"  {Path(out) / name}  {rows:,} rows")
 
 
 @news_app.command("status")

@@ -183,6 +183,8 @@ export default function App() {
 
   const spec = mode === "news" ? (news?.spec ?? null) : (activeTurn?.answer?.map_spec ?? null);
   const note = mode === "news" ? (news?.note ?? null) : (activeTurn?.answer?.survey_note ?? null);
+  // An Ask answer built on the news window is about that index, not the registry survey.
+  const fromNewsWindow = activeTurn?.answer?.fetches.some((f) => f.fetch.startsWith("news_"));
 
   const active = workspace === "network" ? "network" : mode;
   const tabs = (
@@ -242,7 +244,12 @@ export default function App() {
           )}
         </div>
         <main className="map-side">
-          <SurveyBanner note={note} label={mode === "news" ? "Media Cloud index" : undefined} />
+          {mode !== "news" && (
+            <SurveyBanner
+              note={note}
+              label={fromNewsWindow ? "News window · Media Cloud index" : undefined}
+            />
+          )}
           <MapPanel
             spec={spec}
             note={note}

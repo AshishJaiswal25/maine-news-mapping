@@ -22,7 +22,13 @@
  */
 
 import type { NetworkData } from "../api/types";
-import { NODE_COLOURS, type NetworkControls, outletAllowed, placeAllowed } from "./graph";
+import {
+  NODE_COLOURS,
+  type NetworkControls,
+  outletAllowed,
+  placeAllowed,
+  topicAllowed,
+} from "./graph";
 
 /** Link colours: the same three validated slots as the graph. */
 export const FLOW_COLOURS = {
@@ -108,22 +114,28 @@ export function buildFlow(
     row.set(subject, (row.get(subject) ?? 0) + stories);
     perOutlet.set(outletId, row);
   };
-  const keep = (role: string, scope: keyof NetworkControls["links"]["scopes"], id: string) => {
+  const keep = (
+    role: string,
+    scope: keyof NetworkControls["links"]["scopes"],
+    topic: string,
+    id: string,
+  ) => {
     if (role === "mentioned" && !controls.links.mentions) return false;
     if (!controls.links.scopes[scope]) return false;
+    if (!topicAllowed(topic, controls)) return false;
     const outlet = outlets.get(id);
     return Boolean(outlet && outletAllowed(outlet, controls));
   };
 
   if (unit === "county") {
     for (const link of data.county_links) {
-      if (!keep(link.role, link.scope, link.source)) continue;
+      if (!keep(link.role, link.scope, link.topic, link.source)) continue;
       if (controls.counties.length > 0 && !controls.counties.includes(link.county_geoid)) continue;
       add(link.source, link.county_geoid, link.stories);
     }
   } else {
     for (const link of data.links) {
-      if (!keep(link.role, link.scope, link.source)) continue;
+      if (!keep(link.role, link.scope, link.topic, link.source)) continue;
       const place = places.get(link.target.slice(2));
       // Town mode is towns only; county-wide stories have no town to land on.
       if (!place || place.kind !== "town" || !placeAllowed(place, controls)) continue;

@@ -1,0 +1,500 @@
+"""Fetches over the news window: the stories behind the News map and Network tab.
+
+The registry fetches in :mod:`src.query.fetches` answer "who covers this town,
+formally" from reviewed outlet records. These answer a different question from
+a different source: what Media Cloud's Maine outlets actually published in the
+ingested window, as Claude geotagged and classified it. Numbers here are the
+same numbers the map and the network show, computed by the same functions, so
+an answer never disagrees with the picture next to it.
+
+Each fetch returns ``(rows, note, map_spec)``. ``note`` keeps the contract of
+the registry fetches - it tells the model when a result is empty or cut short
+and what that means. ``map_spec`` is built here, from counts, never by the
+model, so a map drawn beside an answer is always the measured one.
+
+A town with no story here had none in Media Cloud's index that week. That is a
+measurement of the index, not of Maine, and every note that reports a zero
+says so.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from typing import Any
+
+from src.geo import Gazetteer, GeoStore
+from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES
+from src.geo.schemas import Municipality
+from src.news import query as news_query
+from src.news.store import DEFAULT_NEWS_DB, NewsStore
+from src.prompts.topic_prompts import TOPICS
+from src.query.fetches import MAX_ROWS
+from src.query.schemas import MapLayer, MapLegend, MapRenderer, MapSpec
+from src.utils.config import MAINE_STATE_FIPS, settings
+
+Rows = list[dict[str, Any]]
+NewsFetchResult = tuple[Rows, str | None, MapSpec | None]
+
+MAINE_SCOPES = ("local", "regional", "statewide")
+# Places with few or no residents. Left out of rankings unless asked for, so a
+# list of towns without a story is not padded with empty woodland.
+SPARSE_TYPES = ("unorganized", "gore")
+
+TOPIC_BY_ID = {topic.id: topic for topic in TOPICS}
+
+TOPIC_HELP = "; ".join(f"{t.id} = {t.label}" for t in TOPICS)
+
+
+class NewsUnavailableError(Exception):
+    """No news window has been ingested on this machine."""
+
+
+def open_news_store() -> NewsStore:
+    path = settings.news_db_path or DEFAULT_NEWS_DB
+    if not path.exists():
+        raise NewsUnavailableError(
+            "No news window has been ingested. Run `python main.py news run`, then `news geotag`."
+        )
+    return NewsStore(path)
+
+
+def _municipalities() -> list[Municipality]:
+    return GeoStore().read_municipalities()
+
+
+def _county_name(fips: str) -> str:
+    return f"{MAINE_COUNTIES.get(fips, fips)} County"
+
+
+def _window_dates(store: NewsStore) -> tuple[str, str] | None:
+    from datetime import date
+
+    window = store.get_meta("window") or {}
+    if not window:
+        return None
+    start, end = date.fromisoformat(window["start"]), date.fromisoformat(window["end"])
+    return f"{start:%b} {start.day}", f"{end:%b} {end.day}, {end.year}"
+
+
+def _window_label(store: NewsStore) -> str:
+    """For the end of a sentence: "between Sep 30 and Oct 6, 2026"."""
+    dates = _window_dates(store)
+    return f"between {dates[0]} and {dates[1]}" if dates else "in the ingested window"
+
+
+def _window_title(store: NewsStore) -> str:
+    dates = _window_dates(store)
+    return f"{dates[0]} to {dates[1]}" if dates else "ingested window"
+
+
+def resolve_topic(value: str | None) -> tuple[str | None, str | None]:
+    """(topic id, note). Accepts an id, a label, a short label, or a clear part of one."""
+    if not value:
+        return None, None
+    wanted = value.strip().lower()
+    for topic in TOPICS:
+        if wanted in (topic.id, topic.label.lower(), topic.short.lower()):
+            return topic.id, None
+    loose = [
+        topic
+        for topic in TOPICS
+        if wanted in topic.label.lower()
+        or wanted in topic.short.lower()
+        or wanted in topic.covers.lower()
+    ]
+    if len(loose) == 1:
+        return loose[0].id, None
+    return None, f"Unknown topic {value!r}. Use one of: {TOPIC_HELP}."
+
+
+def resolve_place(gazetteer: Gazetteer, name: str) -> tuple[str | None, str, str | None]:
+    """(GEOID, display name, note) for a Maine town, plantation, township or county."""
+    raw = name.strip()
+    bare = re.sub(r"\s+county$", "", raw, flags=re.I).strip()
+    fips = COUNTY_NAME_TO_FIPS.get(bare.lower())
+    if fips and (raw.lower().endswith("county") or gazetteer.resolve(raw).geoid is None):
+        return f"{MAINE_STATE_FIPS}{fips}", _county_name(fips), None
+    match = gazetteer.resolve(raw)
+    if match.geoid is None:
+        return None, raw, match.note or f"No Maine town or county called {raw!r}."
+    town = gazetteer.get(match.geoid)
+    return match.geoid, (town.full_name if town else raw), None
+
+
+def resolve_county(name: str) -> tuple[str | None, str, str | None]:
+    """(county GEOID, display name, note): "Washington" here means the county."""
+    bare = re.sub(r"\s+county$", "", name.strip(), flags=re.I).strip().lower()
+    fips = COUNTY_NAME_TO_FIPS.get(bare)
+    if fips is None:
+        counties = ", ".join(sorted(MAINE_COUNTIES.values()))
+        return None, name, f"{name!r} is not a Maine county. Counties: {counties}."
+    return f"{MAINE_STATE_FIPS}{fips}", _county_name(fips), None
+
+
+def _choropleth(
+    title: str,
+    town_values: dict[str, int],
+    county_values: dict[str, int],
+    zero_label: str,
+) -> MapSpec | None:
+    if not any(town_values.values()):
+        return None
+    return MapSpec(
+        status="ready",
+        kind="choropleth",
+        title=title,
+        layer=MapLayer(
+            mode="value_join",
+            values={k: float(v) for k, v in town_values.items()},
+            county_values={k: float(v) for k, v in county_values.items()},
+        ),
+        renderer=MapRenderer(
+            type="class_breaks",
+            breaks=[
+                float(b) for b in news_query.breaks_for([v for v in town_values.values() if v])
+            ],
+            county_breaks=[
+                float(b) for b in news_query.breaks_for([v for v in county_values.values() if v])
+            ],
+            zero_style="quiet",
+        ),
+        legend=MapLegend(title=title, zero_label=zero_label, complete=True),
+    )
+
+
+# --- fetches -----------------------------------------------------------------
+
+
+def news_window_summary(store: NewsStore) -> NewsFetchResult:
+    """What the window holds: dates, counts, and how stories split by topic."""
+    counts = store.counts()
+    runs = store.geotag_runs()
+    topics = store.story_topics()
+    munis = _municipalities()
+    cov = news_query.coverage(store, "about", municipalities=munis)
+    covered = sum(1 for v in cov["town_values"].values() if v)
+
+    rows: Rows = [
+        {"measure": "Window", "value": _window_title(store)},
+        {"measure": "Stories Media Cloud indexed (every outlet copy)", "value": counts["stories"]},
+        {"measure": "Distinct stories after merging copies", "value": counts["groups"]},
+        {"measure": "Outlets", "value": counts["outlets"]},
+        {"measure": "Stories geotagged", "value": counts["geotag_runs"].get("ok", 0)},
+        {"measure": "Stories classified by topic", "value": len(topics)},
+        {"measure": "Towns with at least one story about them", "value": covered},
+        {"measure": "Towns with no story about them", "value": len(munis) - covered},
+    ]
+    scope_of = {gid: run["scope"] for gid, run in runs.items()}
+    by_topic = Counter(
+        entry["main"] for gid, entry in topics.items() if scope_of.get(gid) in MAINE_SCOPES
+    )
+    for topic in TOPICS:
+        rows.append(
+            {
+                "measure": f"Maine stories mainly about {topic.label}",
+                "value": by_topic.get(topic.id, 0),
+            }
+        )
+    return rows, None, None
+
+
+def news_stories(
+    store: NewsStore,
+    *,
+    place: str | None = None,
+    topic: str | None = None,
+    outlet: str | None = None,
+    keyword: str | None = None,
+    include_mentions: bool = False,
+    limit: int = 40,
+) -> NewsFetchResult:
+    """Stories in the window, newest first, filtered by any mix of the arguments."""
+    topic_id, note = resolve_topic(topic)
+    if note:
+        return [], note, None
+    munis = _municipalities()
+    gazetteer = Gazetteer(munis)
+    names = {m.geoid: m.full_name for m in munis}
+
+    place_geoid: str | None = None
+    place_name = ""
+    if place:
+        place_geoid, place_name, note = resolve_place(gazetteer, place)
+        if note:
+            return [], note, None
+
+    topics = store.story_topics()
+    runs = store.geotag_runs()
+    tags_by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for tag in store.geotags():
+        tags_by_group[tag["group_id"]].append(tag)
+
+    def place_hit(tag: dict[str, Any]) -> bool:
+        if place_geoid is None:
+            return False
+        if tag["role"] != "primary" and not include_mentions:
+            return False
+        geoid = tag["geoid"]
+        return geoid == place_geoid or (len(place_geoid) == 5 and geoid[:5] == place_geoid)
+
+    rows: Rows = []
+    for group in store.groups():
+        group_id = group["group_id"]
+        canonical = group["canonical"]
+        entry = topics.get(group_id, {"main": None, "also": []})
+        domains = sorted({m["domain"] for m in group["members"]})
+        if topic_id and entry["main"] != topic_id:
+            continue
+        if outlet and not any(outlet.lower() in d for d in domains):
+            continue
+        if keyword and keyword.lower() not in canonical["title"].lower():
+            continue
+        tags = tags_by_group.get(group_id, [])
+        hit = None
+        if place_geoid:
+            hits = [t for t in tags if place_hit(t)]
+            if not hits:
+                continue
+            hit = min(hits, key=lambda t: t["role"] != "primary")
+        primary = [
+            names.get(t["geoid"]) or _county_name(t["geoid"][2:])
+            for t in tags
+            if t["role"] == "primary"
+        ]
+        row: dict[str, Any] = {
+            "published": canonical["published_at"][:10],
+            "title": canonical["title"],
+            "outlets": ", ".join(domains),
+            "topic": TOPIC_BY_ID[entry["main"]].label if entry["main"] in TOPIC_BY_ID else "",
+            "also_about": ", ".join(
+                TOPIC_BY_ID[t].short for t in entry["also"] if t in TOPIC_BY_ID
+            ),
+            "places": ", ".join(primary[:4]) + (" …" if len(primary) > 4 else ""),
+            "scope": (runs.get(group_id) or {}).get("scope") or "",
+            "url": canonical["url"],
+        }
+        if hit is not None:
+            row["role"] = "main subject" if hit["role"] == "primary" else "mentioned"
+            row["evidence"] = hit["evidence"] or ""
+        rows.append(row)
+
+    rows.sort(key=lambda r: r["published"], reverse=True)
+    total = len(rows)
+    limit = max(1, min(limit, MAX_ROWS))
+    filters = ", ".join(
+        part
+        for part in (
+            f"about {place_name}" if place_geoid else "",
+            f"mainly about {TOPIC_BY_ID[topic_id].label}" if topic_id else "",
+            f"from outlets matching {outlet!r}" if outlet else "",
+            f"with {keyword!r} in the headline" if keyword else "",
+        )
+        if part
+    )
+    window = _window_label(store)
+    if total == 0:
+        note = (
+            f"No story {filters or 'matched'} {window}. Every story Media Cloud indexed "
+            "from Maine outlets in the window was checked, so this is a finding about that "
+            "index for this week, not about all Maine news."
+        )
+    elif total > limit:
+        note = f"{total} stories {filters} {window}; showing the newest {limit}."
+    else:
+        note = f"{total} stories {filters} {window}." if filters else None
+    return rows[:limit], note, None
+
+
+def news_place_ranking(
+    store: NewsStore,
+    *,
+    order: str = "most",
+    topic: str | None = None,
+    county: str | None = None,
+    include_mentions: bool = False,
+    include_sparse: bool = False,
+    limit: int = 25,
+) -> NewsFetchResult:
+    """Towns by how many stories were mainly about them: most covered, or none."""
+    topic_id, note = resolve_topic(topic)
+    if note:
+        return [], note, None
+    munis = _municipalities()
+    county_geoid: str | None = None
+    county_label = ""
+    if county:
+        county_geoid, county_label, note = resolve_county(county)
+        if note:
+            return [], note, None
+
+    cov = news_query.coverage(
+        store, "about", include_mentioned=include_mentions, municipalities=munis, topic=topic_id
+    )
+    mentions = (
+        news_query.coverage(
+            store, "about", include_mentioned=True, municipalities=munis, topic=topic_id
+        )
+        if not include_mentions
+        else cov
+    )
+    topics = store.story_topics()
+    groups_by_town: dict[str, set[str]] = defaultdict(set)
+    for tag in store.geotags():
+        if tag["role"] == "primary" or include_mentions:
+            groups_by_town[tag["geoid"]].add(tag["group_id"])
+    outlets_by_group = {g["group_id"]: {m["domain"] for m in g["members"]} for g in store.groups()}
+
+    pool = [
+        m
+        for m in munis
+        if (include_sparse or m.muni_type.value not in SPARSE_TYPES)
+        and (county_geoid is None or f"{MAINE_STATE_FIPS}{m.county_fips}" == county_geoid)
+    ]
+    window = _window_label(store)
+    what = f"mainly about {TOPIC_BY_ID[topic_id].label}" if topic_id else ""
+
+    def row_for(m: Municipality) -> dict[str, Any]:
+        groups = groups_by_town.get(m.geoid, set())
+        if topic_id:
+            groups = {g for g in groups if (topics.get(g) or {}).get("main") == topic_id}
+        top = Counter(
+            TOPIC_BY_ID[topics[g]["main"]].short
+            for g in groups
+            if g in topics and topics[g]["main"] in TOPIC_BY_ID
+        ).most_common(3)
+        outlets = {d for g in groups for d in outlets_by_group.get(g, ())}
+        row: dict[str, Any] = {
+            "place": m.full_name,
+            "county": _county_name(m.county_fips),
+            "stories": int(cov["town_values"].get(m.geoid, 0)),
+            "outlets": len(outlets),
+        }
+        if not topic_id:
+            row["main_topics"] = ", ".join(f"{name} {n}" for name, n in top)
+        if not include_mentions:
+            row["also_mentioned_in"] = int(mentions["town_values"].get(m.geoid, 0)) - row["stories"]
+        return row
+
+    limit = max(1, min(limit, MAX_ROWS))
+    if order == "none":
+        zero = sorted(
+            (m for m in pool if not cov["town_values"].get(m.geoid)),
+            key=lambda m: (_county_name(m.county_fips), m.full_name),
+        )
+        rows = [row_for(m) for m in zero[:limit]]
+        note = (
+            f"{len(zero)} of {len(pool)} places"
+            + (f" in {county_label}" if county_geoid else "")
+            + f" had no story {what or 'mainly about them'} {window}"
+            + ("" if include_sparse else " (unorganized territories and gores left out)")
+            + (f"; showing {len(rows)}, by county" if len(zero) > len(rows) else "")
+            + ". This counts Media Cloud's index of Maine outlets, which misses many small "
+            "weeklies, so it is not a list of news deserts."
+        )
+    else:
+        ranked = sorted(
+            (m for m in pool if cov["town_values"].get(m.geoid)),
+            key=lambda m: (-cov["town_values"][m.geoid], m.full_name),
+        )
+        rows = [row_for(m) for m in ranked[:limit]]
+        note = (
+            f"{len(ranked)} places"
+            + (f" in {county_label}" if county_geoid else "")
+            + f" had at least one story {what or 'mainly about them'} {window}"
+            + (f"; showing the top {len(rows)}" if len(ranked) > len(rows) else "")
+            + "."
+        )
+
+    title = "Stories mainly about each town" + (
+        f": {TOPIC_BY_ID[topic_id].label}" if topic_id else ""
+    )
+    spec = _choropleth(
+        f"{title}, {_window_title(store)}",
+        {k: int(v) for k, v in cov["town_values"].items()},
+        {k: int(v) for k, v in cov["county_values"].items()},
+        "no story in the indexed outlets",
+    )
+    return rows, note, spec
+
+
+def news_outlet_topics(
+    store: NewsStore,
+    *,
+    outlet: str | None = None,
+    include_out_of_state: bool = False,
+) -> NewsFetchResult:
+    """What each outlet covered, by main topic; one outlet in detail when named."""
+    runs = store.geotag_runs()
+    topics = store.story_topics()
+    scopes = None if include_out_of_state else set(MAINE_SCOPES)
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    groups_by_outlet: dict[str, set[str]] = defaultdict(set)
+    for group in store.groups():
+        group_id = group["group_id"]
+        run = runs.get(group_id)
+        entry = topics.get(group_id)
+        if run is None or entry is None or entry["main"] not in TOPIC_BY_ID:
+            continue
+        if scopes is not None and run["scope"] not in scopes:
+            continue
+        for domain in {m["domain"] for m in group["members"]}:
+            counts[domain][entry["main"]] += 1
+            groups_by_outlet[domain].add(group_id)
+
+    scope_text = "all stories" if include_out_of_state else "stories about Maine"
+    window = _window_label(store)
+    if outlet:
+        matches = sorted(d for d in counts if outlet.lower() in d)
+        if not matches:
+            known = ", ".join(sorted(counts))
+            return [], f"No outlet matching {outlet!r} in the window. Outlets: {known}.", None
+        rows: Rows = []
+        for domain in matches:
+            total = sum(counts[domain].values())
+            for topic_id, n in counts[domain].most_common():
+                rows.append(
+                    {
+                        "outlet": domain,
+                        "topic": TOPIC_BY_ID[topic_id].label,
+                        "stories": n,
+                        "share": f"{round(100 * n / total)}%",
+                    }
+                )
+        # Where those stories were about, as the map.
+        wanted = set().union(*(groups_by_outlet[d] for d in matches))
+        town_groups: dict[str, set[str]] = defaultdict(set)
+        county_groups: dict[str, set[str]] = defaultdict(set)
+        for tag in store.geotags():
+            if tag["role"] != "primary" or tag["group_id"] not in wanted:
+                continue
+            if len(tag["geoid"]) == 10:
+                town_groups[tag["geoid"]].add(tag["group_id"])
+            county_groups[tag["geoid"][:5]].add(tag["group_id"])
+        munis = _municipalities()
+        spec = _choropleth(
+            f"Places {', '.join(matches)} wrote about, {_window_title(store)}",
+            {m.geoid: len(town_groups.get(m.geoid, ())) for m in munis},
+            {
+                f"{MAINE_STATE_FIPS}{m.county_fips}": len(
+                    county_groups.get(f"{MAINE_STATE_FIPS}{m.county_fips}", ())
+                )
+                for m in munis
+            },
+            "no story from this outlet",
+        )
+        note = f"Main topic of {scope_text} each outlet published {window}."
+        return rows, note, spec
+
+    rows = []
+    for domain, topic_counts in sorted(counts.items(), key=lambda kv: -sum(kv[1].values())):
+        total = sum(topic_counts.values())
+        row: dict[str, Any] = {"outlet": domain, "stories": total}
+        for topic in TOPICS:
+            row[topic.short] = topic_counts.get(topic.id, 0)
+        rows.append(row)
+    note = (
+        f"Main topic of {scope_text} each outlet published {window}; each story counts "
+        "once per outlet that ran it."
+    )
+    return rows, note, None

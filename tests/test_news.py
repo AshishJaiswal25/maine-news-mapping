@@ -450,3 +450,353 @@ def test_network_outlets_carry_their_home_town_geoid(
     homes = {o["domain"]: o["home_geoid"] for o in graph["outlets"]}
     assert homes["bangordailynews.com"] == "2301904000"
     assert homes["machiasnews.com"] == "2302945000"
+
+
+# --- topics ----------------------------------------------------------------------
+
+
+def _message(answer: dict[str, Any], *, output_tokens: int = 50) -> Any:
+    """A stand-in for an SDK Message carrying one structured-output answer."""
+    import json
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        model="claude-opus-5-5",
+        stop_reason="end_turn",
+        content=[SimpleNamespace(type="text", text=json.dumps(answer))],
+        usage=SimpleNamespace(
+            input_tokens=1000,
+            output_tokens=output_tokens,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+        ),
+    )
+
+
+def test_clean_topics_enforces_the_rules_the_schema_cannot() -> None:
+    from src.prompts.topic_prompts import clean_topics
+
+    assert clean_topics({"topics": {"main": "nonsense", "also": []}}) is None
+    assert clean_topics({}) is None
+    main, also = clean_topics(  # type: ignore[misc]
+        {
+            "topics": {
+                "main": "government",
+                "also": [
+                    "government",
+                    "education",
+                    "other",
+                    "education",
+                    "health",
+                    "economy",
+                    "sports",
+                ],
+            }
+        }
+    )
+    assert main == "government"
+    assert also == ["education", "health", "economy"]
+
+
+def test_geotag_prompt_and_schema_carry_topics(municipalities: list[Municipality]) -> None:
+    from src.prompts.topic_prompts import TOPIC_IDS
+
+    system = geotag_system(municipalities)
+    assert "public_safety: Emergencies and public safety" in system
+    # The topic rules sit before the subdivision list, inside the cached prefix.
+    assert system.index("Categories, as") < system.index("Maine county subdivisions")
+    topics = output_schema()["properties"]["topics"]
+    assert "topics" in output_schema()["required"]
+    assert topics["additionalProperties"] is False
+    assert topics["properties"]["main"]["enum"] == list(TOPIC_IDS)
+
+
+def test_geotag_answer_saves_topics_without_charging_twice(
+    store: NewsStore, municipalities: list[Municipality]
+) -> None:
+    from src.news.geotag import Geotagger, PreparedRequest
+
+    store.upsert_stories([story("1", "Bangor school board sets budget")])
+    store.replace_groups(dedup.group_stories(store.stories()))
+    tagger = Geotagger(store, municipalities)
+    answer = {
+        "scope": "local",
+        "places": [{"name": "Bangor", "county": "Penobscot", "role": "primary", "evidence": "x"}],
+        "counties": [],
+        "topics": {"main": "education", "also": ["government"]},
+    }
+    tagger._record(PreparedRequest("1", "g0", {}, "full_text", 10), _message(answer), batch_id=None)
+
+    assert store.story_topics() == {"1": {"main": "education", "also": ["government"]}}
+    run = store.topic_runs()["1"]
+    assert run["via"] == "geotag" and run["status"] == "ok" and run["cost_usd"] == 0
+    # The one call's cost is on the geotag run, and the ledger counts it once.
+    assert store.spent_usd() == pytest.approx(store.geotag_runs()["1"]["cost_usd"])
+    assert store.groups_needing_topics() == []
+
+
+def test_topics_backfill_covers_only_geotagged_groups(
+    store: NewsStore, gazetteer: Gazetteer
+) -> None:
+    from src.news.geotag import PreparedRequest
+    from src.news.topics import TopicTagger
+
+    _seed(store, gazetteer)
+    tagged = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    # The Machias story is not geotagged yet: the geotag call will classify it.
+    assert store.groups_needing_topics() == [tagged]
+
+    tagger = TopicTagger(store)
+    assert [r.group_id for r in tagger.prepare()] == [tagged]
+    tagger._record(
+        PreparedRequest(tagged, "g0", {}, "full_text", 10),
+        _message({"topics": {"main": "transportation", "also": []}}),
+        batch_id=None,
+    )
+    assert store.story_topics()[tagged]["main"] == "transportation"
+    assert store.groups_needing_topics() == []
+    # A topics-only call is billed on its own run, and the shared ledger sees it.
+    cost = store.topic_runs()[tagged]["cost_usd"]
+    assert cost > 0 and store.spent_usd() == pytest.approx(cost)
+
+
+def test_topic_and_geotag_batches_keep_separate_state(
+    store: NewsStore, municipalities: list[Municipality]
+) -> None:
+    from src.news.geotag import Geotagger
+    from src.news.topics import TopicTagger
+
+    store.set_meta("topics_batch", {"id": "b1", "requests": {}})
+    assert TopicTagger(store).pending_batch() == {"id": "b1", "requests": {}}
+    assert Geotagger(store, municipalities).pending_batch() is None
+
+
+def test_regrouping_drops_topics_of_vanished_groups(store: NewsStore, gazetteer: Gazetteer) -> None:
+    _seed(store, gazetteer)
+    tagged = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    store.save_topics(
+        {
+            "group_id": tagged,
+            "status": "ok",
+            "via": "topics",
+            "model": "test",
+            "input_basis": "full_text",
+            "raw": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cost_usd": 0.0,
+            "batch_id": None,
+            "tagged_at": "now",
+        },
+        "transportation",
+        [],
+    )
+    store.replace_groups([("3", "3", "canonical")])
+    assert store.story_topics() == {} and store.topic_runs() == {}
+
+
+def test_network_splits_links_by_main_topic_and_counts_outlet_topics_once(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    names = {"23019": "Penobscot County"}
+    before = query.network(store, municipalities=municipalities, county_names=names)
+    # Geotagged before topics: shown as unclassified, never silently dropped.
+    assert {link["topic"] for link in before["links"]} == {query.UNCLASSIFIED}
+    assert before["topics"][-1]["id"] == query.UNCLASSIFIED
+
+    tagged = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    store.save_topics(
+        {
+            "group_id": tagged,
+            "status": "ok",
+            "via": "topics",
+            "model": "test",
+            "input_basis": "full_text",
+            "raw": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cost_usd": 0.0,
+            "batch_id": None,
+            "tagged_at": "now",
+        },
+        "transportation",
+        ["government"],
+    )
+    graph = query.network(store, municipalities=municipalities, county_names=names)
+    assert {link["topic"] for link in graph["links"]} == {"transportation"}
+    assert all(t["id"] != query.UNCLASSIFIED for t in graph["topics"])
+    by_id = {t["id"]: t["stories"] for t in graph["topics"]}
+    assert by_id["transportation"] == 1 and by_id["government"] == 0
+    # The story is about Bangor and Brewer, but each outlet ran it once.
+    bdn = [r for r in graph["outlet_topics"] if r["source"] == "o:bangordailynews.com"]
+    assert bdn == [
+        {
+            "source": "o:bangordailynews.com",
+            "topic": "transportation",
+            "scope": "regional",
+            "stories": 1,
+        }
+    ]
+
+
+def test_story_payload_carries_topics(store: NewsStore, gazetteer: Gazetteer) -> None:
+    _seed(store, gazetteer)
+    result = query.stories_for(store, "2301904000", "about", gazetteer=gazetteer)
+    assert result["stories"][0]["topic"] is None
+    assert result["stories"][0]["also_topics"] == []
+
+
+def test_export_writes_joinable_tables_without_article_text(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality], tmp_path: Path
+) -> None:
+    import csv
+
+    from src.news.export import export_csv
+
+    _seed(store, gazetteer)
+    store.save_text(
+        {
+            "story_id": "1",
+            "status": "ok",
+            "source": "url",
+            "http_status": 200,
+            "text": "SECRET PUBLISHER TEXT",
+            "chars": 21,
+            "detail": None,
+            "fetched_at": "now",
+        }
+    )
+    counts = export_csv(store, tmp_path, municipalities)
+    # The seeded stories have no topics yet, so the topic summary has no rows.
+    assert counts == {
+        "stories.csv": 2,
+        "story_places.csv": 2,
+        "story_copies.csv": 3,
+        "outlet_topics.csv": 0,
+    }
+
+    for name in counts:
+        assert "SECRET PUBLISHER TEXT" not in (tmp_path / name).read_text(encoding="utf-8-sig")
+
+    with (tmp_path / "stories.csv").open(encoding="utf-8-sig") as handle:
+        stories = {row["story_id"]: row for row in csv.DictReader(handle)}
+    syndicated = next(row for row in stories.values() if row["copies"] == "2")
+    assert syndicated["primary_places"] == "Bangor city; Brewer city"
+    assert syndicated["counties"] == "Penobscot County"
+    assert syndicated["topic_status"] == "not_classified"
+    assert stories["3"]["geotag_status"] == "not_tagged"
+
+    with (tmp_path / "story_copies.csv").open(encoding="utf-8-sig") as handle:
+        copies = {row["copy_id"]: row for row in csv.DictReader(handle)}
+    assert copies["1"]["text_status"] == "ok" and copies["2"]["text_status"] == "not_fetched"
+
+
+# --- Ask over the news window ------------------------------------------------------
+
+
+@pytest.fixture
+def news_fetch(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality], monkeypatch
+) -> Any:
+    """The news fetches, reading the seeded store and the fixture towns."""
+    from src.query import news_fetches
+
+    _seed(store, gazetteer)
+    store.set_meta("window", {"start": "2026-09-30", "end": "2026-10-06", "days": 7})
+    tagged = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    store.save_topics(
+        {
+            "group_id": tagged,
+            "status": "ok",
+            "via": "geotag",
+            "model": "test",
+            "input_basis": "full_text",
+            "raw": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cost_usd": 0.0,
+            "batch_id": None,
+            "tagged_at": "now",
+        },
+        "transportation",
+        [],
+    )
+    monkeypatch.setattr(news_fetches, "_municipalities", lambda: municipalities)
+    monkeypatch.setattr(news_fetches, "open_news_store", lambda: store)
+    return news_fetches
+
+
+def test_ask_ranking_draws_the_measured_counts(news_fetch: Any, store: NewsStore) -> None:
+    rows, note, spec = news_fetch.news_place_ranking(store, order="most")
+    assert {r["place"] for r in rows} == {"Bangor city", "Brewer city"}
+    assert rows[0]["main_topics"] == "Transport 1"
+    assert "Sep 30 and Oct 6, 2026" in note
+    # The map is every town, zeros included, drawn as measured quiet zeros.
+    assert spec.kind == "choropleth" and spec.legend.complete
+    assert spec.renderer.zero_style == "quiet"
+    assert spec.layer.values["2302945000"] == 0
+    assert spec.layer.county_values["23019"] == 1  # one story, though it names two towns
+
+
+def test_ask_towns_without_a_story_are_not_called_deserts(
+    news_fetch: Any, store: NewsStore
+) -> None:
+    rows, note, _ = news_fetch.news_place_ranking(store, order="none", county="Washington")
+    assert [r["place"] for r in rows] == ["Machias town"]
+    assert "not a list of news deserts" in note
+    # "Washington" in a county argument is the county, not Washington town.
+    _, bad, _ = news_fetch.news_place_ranking(store, order="none", county="Nowhere")
+    assert "is not a Maine county" in bad
+
+
+def test_ask_stories_filter_by_county_topic_and_keep_evidence(
+    news_fetch: Any, store: NewsStore
+) -> None:
+    rows, note, _ = news_fetch.news_stories(store, place="Penobscot County", topic="transport")
+    assert len(rows) == 1 and rows[0]["evidence"] in {"a", "b"}
+    assert rows[0]["topic"] == "Transportation"
+    empty, note, _ = news_fetch.news_stories(store, place="Machias")
+    assert empty == [] and "not about all Maine news" in note
+    _, bad, _ = news_fetch.news_stories(store, topic="astrology")
+    assert bad.startswith("Unknown topic")
+
+
+def test_ask_outlet_detail_maps_where_it_wrote(news_fetch: Any, store: NewsStore) -> None:
+    rows, _, spec = news_fetch.news_outlet_topics(store, outlet="pressherald")
+    assert rows == [
+        {"outlet": "pressherald.com", "topic": "Transportation", "stories": 1, "share": "100%"}
+    ]
+    assert spec.layer.values["2301906000"] == 1
+    _, note, _ = news_fetch.news_outlet_topics(store, outlet="nytimes")
+    assert "No outlet matching" in note
+
+
+def test_ask_answer_from_news_carries_the_window_caveat(news_fetch: Any) -> None:
+    from types import SimpleNamespace
+
+    from src.query.agent import QueryAgent, _ModelAnswer
+    from src.query.schemas import FetchRecord
+
+    agent = object.__new__(QueryAgent)
+    agent.store = SimpleNamespace(  # type: ignore[assignment]
+        survey_coverage=lambda: SimpleNamespace(
+            is_empty=True,
+            scopes=[],
+            last_surveyed_at=None,
+            outlets_in_registry=0,
+            pending_review=0,
+        )
+    )
+    _, _, spec = news_fetch.news_place_ranking(news_fetch.open_news_store())
+    records = [FetchRecord(fetch="news_place_ranking", row_count=2)]
+    answer = agent._assemble(_ModelAnswer(text="x"), records, [{"place": "Bangor"}], [spec])
+    assert answer.map_spec.kind == "choropleth"
+    assert "Sep 30 to Oct 6, 2026" in answer.survey_note.caveat
+    assert "No area has been surveyed" not in answer.survey_note.caveat
+    # A registry-only answer keeps the registry's own caveat.
+    registry = agent._survey_note([FetchRecord(fetch="registry_summary")])
+    assert "registry is empty" in registry.caveat

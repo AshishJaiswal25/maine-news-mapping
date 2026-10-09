@@ -229,6 +229,16 @@ class TestEscapeDecoding:
 
         assert _decode_stray_escapes("registry \\u2014 nobody") == "registry — nobody"
 
+    def test_latex_dashes_become_dashes(self) -> None:
+        from src.query.agent import _decode_stray_escapes
+
+        # "\\ndash" in the model's JSON arrives here as a newline plus "dash".
+        assert _decode_stray_escapes("Media Cloud\ndash indexed") == "Media Cloud\u2013indexed"
+        assert _decode_stray_escapes("Aroostook County \ndash Blaine") == (
+            "Aroostook County \u2014 Blaine"
+        )
+        assert _decode_stray_escapes("week \\mdash busy") == "week \u2014 busy"
+
     def test_ordinary_text_is_untouched(self) -> None:
         from src.query.agent import _decode_stray_escapes
 

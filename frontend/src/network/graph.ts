@@ -8,11 +8,18 @@
  * Colour follows the validated three-slot rule: with every node beside every
  * other, only three categorical hues stay distinguishable in all pairs, so
  * nodes are coloured by type (statewide outlet, local outlet, place) and county
- * is a filter, never a colour. "Coverage" mode swaps places to a one-hue ramp
+ * and topic are filters, never colours. Eleven topics could not each get a hue
+ * that stays distinguishable; the topic matrix names them as columns instead. "Coverage" mode swaps places to a one-hue ramp
  * that brightens with story count, validated against the dark canvas.
  */
 
-import type { NetworkData, NetworkOutlet, NetworkPlace, StoryScope } from "../api/types";
+import type {
+  NetworkData,
+  NetworkOutlet,
+  NetworkPlace,
+  NetworkTopic,
+  StoryScope,
+} from "../api/types";
 
 export const SCOPES: StoryScope[] = [
   "local",
@@ -44,13 +51,22 @@ export interface NetworkControls {
   links: { mentions: boolean; minStories: number; scopes: Record<StoryScope, boolean> };
   /** County GEOIDs to keep. Empty means every county. */
   counties: string[];
+  /**
+   * Topic ids to leave out, by each story's main topic. A hide-list rather
+   * than a keep-list, so a topic added later is shown until someone hides it.
+   */
+  hiddenTopics: string[];
   look: {
     colourBy: "type" | "coverage";
     labels: "auto" | "all" | "off";
     glow: boolean;
     layout: "force" | "circular";
   };
-  view: "graph" | "flow" | "table";
+  view: "graph" | "flow" | "topics" | "table";
+  matrix: {
+    /** Cells as story counts, or as each outlet's share of its own stories. */
+    measure: "count" | "share";
+  };
   flow: {
     unit: "county" | "town";
     outletsColumn: boolean;
@@ -79,8 +95,10 @@ export const DEFAULT_CONTROLS: NetworkControls = {
     },
   },
   counties: [],
+  hiddenTopics: [],
   look: { colourBy: "type", labels: "auto", glow: true, layout: "force" },
   view: "graph",
+  matrix: { measure: "share" },
   flow: {
     unit: "county",
     outletsColumn: false,
@@ -154,6 +172,10 @@ export function outletAllowed(outlet: NetworkOutlet, controls: NetworkControls):
   return outlet.reach === "statewide" ? outlets.statewide : outlets.local;
 }
 
+export function topicAllowed(topic: string, controls: NetworkControls): boolean {
+  return !controls.hiddenTopics.includes(topic);
+}
+
 /** Upper bounds of up to five quantile classes over positive values. */
 export function quantileBreaks(values: number[], classes = DARK_RAMP.length): number[] {
   const sorted = values.filter((v) => v > 0).sort((a, b) => a - b);
@@ -184,6 +206,7 @@ export function buildGraph(data: NetworkData, controls: NetworkControls): BuiltG
   for (const link of data.links) {
     if (link.role === "mentioned" && !controls.links.mentions) continue;
     if (!controls.links.scopes[link.scope]) continue;
+    if (!topicAllowed(link.topic, controls)) continue;
     const outlet = outletById.get(link.source);
     const place = placeById.get(link.target);
     if (!outlet || !place) continue;
@@ -276,4 +299,79 @@ export function neighbours(graph: BuiltGraph, id: string): { node: GraphNode; va
     if (node) out.push({ node, value: link.value });
   }
   return out.sort((a, b) => b.value - a.value);
+}
+
+export interface MatrixCell {
+  topic: string;
+  count: number;
+  /** count / the row's total over the visible topics; 0 for an empty row. */
+  share: number;
+}
+
+export interface MatrixRow {
+  outlet: NetworkOutlet;
+  cells: MatrixCell[];
+  total: number;
+}
+
+export interface MatrixColumn extends NetworkTopic {
+  /** Distinct stories with this main topic in the allowed scopes, all outlets. */
+  inScope: number;
+}
+
+export interface TopicMatrix {
+  columns: MatrixColumn[];
+  rows: MatrixRow[];
+  /** Quantile bounds over the positive cells of the chosen measure. */
+  breaks: number[];
+}
+
+/**
+ * Outlet x topic: what each newsroom published, by each story's main topic.
+ *
+ * Counted from ``outlet_topics``, never from links: a link exists per place,
+ * so summing links would count a story about two towns twice. The outlet and
+ * scope filters apply; the region filter does not, because these counts
+ * include stories with no tagged place.
+ */
+export function buildTopicMatrix(data: NetworkData, controls: NetworkControls): TopicMatrix {
+  const columns: MatrixColumn[] = data.topics
+    .filter((topic) => topicAllowed(topic.id, controls))
+    .map((topic) => ({
+      ...topic,
+      inScope: Object.entries(topic.by_scope).reduce(
+        (sum, [scope, n]) => sum + (controls.links.scopes[scope as StoryScope] ? (n ?? 0) : 0),
+        0,
+      ),
+    }));
+  const shown = new Set(columns.map((c) => c.id));
+
+  const counts = new Map<string, Map<string, number>>();
+  for (const entry of data.outlet_topics) {
+    if (!shown.has(entry.topic) || !controls.links.scopes[entry.scope]) continue;
+    const row = counts.get(entry.source) ?? new Map<string, number>();
+    row.set(entry.topic, (row.get(entry.topic) ?? 0) + entry.stories);
+    counts.set(entry.source, row);
+  }
+
+  const rows: MatrixRow[] = [];
+  for (const outlet of data.outlets) {
+    if (!outletAllowed(outlet, controls)) continue;
+    const row = counts.get(outlet.id);
+    const total = row ? [...row.values()].reduce((a, b) => a + b, 0) : 0;
+    if (total === 0) continue;
+    rows.push({
+      outlet,
+      total,
+      cells: columns.map((column) => {
+        const count = row?.get(column.id) ?? 0;
+        return { topic: column.id, count, share: count / total };
+      }),
+    });
+  }
+  rows.sort((a, b) => b.total - a.total || a.outlet.domain.localeCompare(b.outlet.domain));
+
+  const measure = controls.matrix.measure;
+  const values = rows.flatMap((row) => row.cells.map((cell) => cell[measure]));
+  return { columns, rows, breaks: quantileBreaks(values) };
 }

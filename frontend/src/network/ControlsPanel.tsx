@@ -145,6 +145,15 @@ export function ControlsPanel({ data, controls, onChange, header }: Props) {
     [data],
   );
   const outlets = data?.outlets ?? [];
+  const topics = data?.topics ?? [];
+  // Counts follow the scope chips, so the list never promises stories the
+  // views will then filter out.
+  const inScope = (byScope: Partial<Record<StoryScope, number>>) =>
+    Object.entries(byScope).reduce(
+      (sum, [scope, n]) => sum + (controls.links.scopes[scope as StoryScope] ? (n ?? 0) : 0),
+      0,
+    );
+  const shownTopics = topics.filter((t) => !controls.hiddenTopics.includes(t.id)).length;
 
   return (
     <aside className="nw-panel">
@@ -309,6 +318,49 @@ export function ControlsPanel({ data, controls, onChange, header }: Props) {
                 </Chip>
               ))}
             </div>
+          </div>
+        </Section>
+
+        <Section
+          title="Topics"
+          hint={
+            topics.length === 0
+              ? "What each story is mainly about"
+              : `${shownTopics} of ${topics.length} · by each story's main topic`
+          }
+        >
+          <div className="nw-list nw-topic-list">
+            <div className="nw-list-actions">
+              <button type="button" onClick={() => set((c) => void (c.hiddenTopics = []))}>
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => set((c) => void (c.hiddenTopics = topics.map((t) => t.id)))}
+              >
+                None
+              </button>
+            </div>
+            {topics.map((topic) => {
+              const shown = !controls.hiddenTopics.includes(topic.id);
+              return (
+                <label key={topic.id} className="nw-check" title={topic.covers}>
+                  <input
+                    type="checkbox"
+                    checked={shown}
+                    onChange={() =>
+                      set((c) => {
+                        c.hiddenTopics = shown
+                          ? [...c.hiddenTopics, topic.id]
+                          : c.hiddenTopics.filter((t) => t !== topic.id);
+                      })
+                    }
+                  />
+                  <span>{topic.label}</span>
+                  <em>{inScope(topic.by_scope)}</em>
+                </label>
+              );
+            })}
           </div>
         </Section>
 

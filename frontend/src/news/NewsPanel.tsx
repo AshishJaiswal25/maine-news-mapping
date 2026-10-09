@@ -70,6 +70,10 @@ export function NewsPanel({
   const [stories, setStories] = useState<NewsStories | null>(null);
   const [storiesError, setStoriesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const topicLabels = useMemo(
+    () => new Map((summary?.topics ?? []).map((topic) => [topic.id, topic])),
+    [summary],
+  );
 
   useEffect(() => {
     if (!selected) {
@@ -216,6 +220,16 @@ export function NewsPanel({
                         {formatDate(story.published_at)} · {story.outlets.join(", ")}
                         {story.copies > 1 && ` · ${story.copies} copies`}
                         {story.role === "mentioned" && <span className="tag">mentioned</span>}
+                        {story.topic && (
+                          <span
+                            className="tag"
+                            title={[story.topic, ...story.also_topics]
+                              .map((t) => topicLabels.get(t)?.label ?? t)
+                              .join(" · ")}
+                          >
+                            {topicLabels.get(story.topic)?.short ?? story.topic}
+                          </span>
+                        )}
                         {story.input_basis && BASIS_LABEL[story.input_basis] && (
                           <span className="tag tag-warn">{BASIS_LABEL[story.input_basis]}</span>
                         )}

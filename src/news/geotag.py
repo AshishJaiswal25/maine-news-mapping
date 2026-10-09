@@ -16,6 +16,11 @@ Two ways to run, same request body:
 * **Direct** (``sample``). A handful of synchronous calls to judge quality
   before committing to a full batch. These carry the server-side refusal
   fallback, which the Batch API does not accept.
+
+The same call classifies each story by topic, so a story is read once for
+both. :class:`StoryTagger` holds everything the two jobs share - estimates,
+budget fitting, batches - and :class:`src.news.topics.TopicTagger` reuses it
+for the topics-only backfill of stories tagged before topics existed.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from src.models.llm_client import pricing_for
 from src.news.outlets import outlet_for
 from src.news.store import NewsStore, now_iso
 from src.prompts.geotag_prompts import geotag_system, geotag_user, output_schema
+from src.prompts.topic_prompts import clean_topics
 from src.utils.config import MAINE_STATE_FIPS, settings
 from src.utils.logger import get_logger
 
@@ -143,12 +149,41 @@ def _cost(usage: Any, model: str, *, batch: bool) -> tuple[float, int, int, int]
     return cost, input_tokens + cache_write, output_tokens, cache_read
 
 
-class Geotagger:
-    def __init__(self, store: NewsStore, municipalities: list[Municipality]) -> None:
+class StoryTagger:
+    """One structured-output call per story group, run direct or as a batch.
+
+    Subclasses say which groups need the call, what the system prompt and
+    schema are, and how to save an answer. ``kind`` prefixes every meta key,
+    so a geotag batch and a topics batch can be pending at once without
+    overwriting each other's state.
+    """
+
+    kind = "geotag"
+
+    def __init__(self, store: NewsStore, system_text: str) -> None:
         self.store = store
-        self.gazetteer = Gazetteer(municipalities)
         self.model = settings.news_geotag_model
-        self.system_text = geotag_system(municipalities)
+        self.system_text = system_text
+
+    def _key(self, name: str) -> str:
+        return f"{self.kind}_{name}"
+
+    # --- what subclasses provide -------------------------------------------------
+
+    def _schema(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def _pending_groups(self) -> set[str]:
+        raise NotImplementedError
+
+    def _save_answer(self, base: dict[str, Any], parsed: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def _save_failure(self, base: dict[str, Any], status: str, raw: str | None) -> None:
+        raise NotImplementedError
+
+    def _runs(self) -> dict[str, dict[str, Any]]:
+        raise NotImplementedError
 
     # --- request building ------------------------------------------------------
 
@@ -169,12 +204,12 @@ class Geotagger:
             "thinking": {"type": "adaptive"},
             "output_config": {
                 "effort": settings.news_geotag_effort.value,
-                "format": {"type": "json_schema", "schema": output_schema()},
+                "format": {"type": "json_schema", "schema": self._schema()},
             },
         }
 
     def prepare(self, limit: int | None = None) -> list[PreparedRequest]:
-        pending = set(self.store.groups_needing_geotag())
+        pending = self._pending_groups()
         texts = self.store.texts()
         prepared: list[PreparedRequest] = []
         for group in self.store.groups():
@@ -216,11 +251,13 @@ class Geotagger:
         """
         price = pricing_for(self.model)
         system_tokens = self.system_tokens()
-        chars_per_token = self.store.get_meta("geotag_measured_chars_per_token") or CHARS_PER_TOKEN
+        chars_per_token = (
+            self.store.get_meta(self._key("measured_chars_per_token")) or CHARS_PER_TOKEN
+        )
         user_tokens = sum(r.user_chars for r in requests) / chars_per_token
         n = len(requests)
 
-        measured = self.store.get_meta("geotag_measured_output_tokens")
+        measured = self.store.get_meta(self._key("measured_output_tokens"))
         low_out, high_out = (
             (measured * 0.8, measured * 1.3)
             if measured
@@ -259,7 +296,7 @@ class Geotagger:
         }
 
     def system_tokens(self) -> int:
-        cached = self.store.get_meta("geotag_system_tokens")
+        cached = self.store.get_meta(self._key("system_tokens"))
         if cached and cached.get("chars") == len(self.system_text):
             return int(cached["tokens"])
         result = _client().messages.count_tokens(
@@ -269,7 +306,7 @@ class Geotagger:
         )
         tokens = int(result.input_tokens)
         self.store.set_meta(
-            "geotag_system_tokens", {"chars": len(self.system_text), "tokens": tokens}
+            self._key("system_tokens"), {"chars": len(self.system_text), "tokens": tokens}
         )
         return tokens
 
@@ -286,7 +323,7 @@ class Geotagger:
         if not requests or remaining_usd <= 0:
             return []
         high = self.estimate(requests, batch=True)["high_usd"] / len(requests)
-        measured = self.store.get_meta("geotag_batch_cost_per_story")
+        measured = self.store.get_meta(self._key("batch_cost_per_story"))
         per_story = min(high, measured * 1.5) if measured else high
         if per_story <= 0:
             return requests
@@ -317,44 +354,23 @@ class Geotagger:
             "tagged_at": now_iso(),
         }
         if message.stop_reason == "refusal":
-            self.store.save_geotag(
-                {**base, "status": "refused", "scope": None, "raw": None, "unresolved": None}, []
-            )
+            self._save_failure(base, "refused", None)
             return "refused"
 
         text = next((b.text for b in message.content if b.type == "text"), "")
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
-            self.store.save_geotag(
-                {
-                    **base,
-                    "status": "errored",
-                    "scope": None,
-                    "raw": text[:4000],
-                    "unresolved": None,
-                },
-                [],
-            )
+            self._save_failure(base, "errored", text[:4000])
             return "errored"
 
-        tags, unresolved = resolve_tags(parsed, self.gazetteer, request.group_id)
-        self.store.save_geotag(
-            {
-                **base,
-                "status": "ok",
-                "scope": parsed.get("scope"),
-                "raw": json.dumps(parsed),
-                "unresolved": json.dumps(unresolved) if unresolved else None,
-            },
-            tags,
-        )
+        self._save_answer(base, parsed)
         return "ok"
 
     def _remember_output(self, output_tokens: list[int]) -> None:
         if output_tokens:
             self.store.set_meta(
-                "geotag_measured_output_tokens", sum(output_tokens) / len(output_tokens)
+                self._key("measured_output_tokens"), sum(output_tokens) / len(output_tokens)
             )
 
     # --- direct ------------------------------------------------------------------
@@ -382,7 +398,7 @@ class Geotagger:
                 tokens += message.usage.input_tokens or 0
         self._remember_output(outputs)
         if tokens:
-            self.store.set_meta("geotag_measured_chars_per_token", chars / tokens)
+            self.store.set_meta(self._key("measured_chars_per_token"), chars / tokens)
         return outcomes
 
     # --- batch -------------------------------------------------------------------
@@ -399,18 +415,18 @@ class Geotagger:
         )
         # Enough to rebuild the mapping after a restart without resubmitting.
         self.store.set_meta(
-            "geotag_batch",
+            self._key("batch"),
             {
                 "id": batch.id,
                 "submitted_at": now_iso(),
                 "requests": {r.custom_id: [r.group_id, r.basis] for r in requests},
             },
         )
-        log.info("geotag.batch_submitted", batch_id=batch.id, requests=len(requests))
+        log.info(f"{self.kind}.batch_submitted", batch_id=batch.id, requests=len(requests))
         return batch.id
 
     def pending_batch(self) -> dict[str, Any] | None:
-        return self.store.get_meta("geotag_batch")
+        return self.store.get_meta(self._key("batch"))
 
     def wait_and_collect(
         self,
@@ -420,7 +436,7 @@ class Geotagger:
     ) -> dict[str, int]:
         pending = self.pending_batch()
         if not pending:
-            raise RuntimeError("No geotag batch has been submitted.")
+            raise RuntimeError(f"No {self.kind} batch has been submitted.")
         client = _client()
         batch_id = pending["id"]
 
@@ -451,11 +467,65 @@ class Geotagger:
             outcomes[outcome] = outcomes.get(outcome, 0) + 1
 
         self._remember_output(outputs)
-        runs = [r for r in self.store.geotag_runs().values() if r["batch_id"] == batch_id]
+        runs = [r for r in self._runs().values() if r["batch_id"] == batch_id]
         if runs:
             self.store.set_meta(
-                "geotag_batch_cost_per_story", sum(r["cost_usd"] for r in runs) / len(runs)
+                self._key("batch_cost_per_story"), sum(r["cost_usd"] for r in runs) / len(runs)
             )
-        self.store.set_meta("geotag_batch", None)
-        self.store.set_meta("geotag_last_batch", {"id": batch_id, "outcomes": outcomes})
+        self.store.set_meta(self._key("batch"), None)
+        self.store.set_meta(self._key("last_batch"), {"id": batch_id, "outcomes": outcomes})
         return outcomes
+
+
+class Geotagger(StoryTagger):
+    """Places and topics for groups not yet geotagged, in one call each."""
+
+    kind = "geotag"
+
+    def __init__(self, store: NewsStore, municipalities: list[Municipality]) -> None:
+        super().__init__(store, geotag_system(municipalities))
+        self.gazetteer = Gazetteer(municipalities)
+
+    def _schema(self) -> dict[str, Any]:
+        return output_schema()
+
+    def _pending_groups(self) -> set[str]:
+        return set(self.store.groups_needing_geotag())
+
+    def _runs(self) -> dict[str, dict[str, Any]]:
+        return self.store.geotag_runs()
+
+    def _save_failure(self, base: dict[str, Any], status: str, raw: str | None) -> None:
+        self.store.save_geotag(
+            {**base, "status": status, "scope": None, "raw": raw, "unresolved": None}, []
+        )
+
+    def _save_answer(self, base: dict[str, Any], parsed: dict[str, Any]) -> None:
+        tags, unresolved = resolve_tags(parsed, self.gazetteer, base["group_id"])
+        raw = json.dumps(parsed)
+        self.store.save_geotag(
+            {
+                **base,
+                "status": "ok",
+                "scope": parsed.get("scope"),
+                "raw": raw,
+                "unresolved": json.dumps(unresolved) if unresolved else None,
+            },
+            tags,
+        )
+        topics = clean_topics(parsed)
+        # The call's cost is already on the geotag run; recording it again here
+        # would count it twice against the cap.
+        self.store.save_topics(
+            {
+                **base,
+                "status": "ok" if topics else "errored",
+                "via": "geotag",
+                "raw": raw,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_tokens": 0,
+                "cost_usd": 0.0,
+            },
+            *(topics or (None, [])),
+        )

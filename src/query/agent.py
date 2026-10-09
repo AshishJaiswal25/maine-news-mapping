@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.agent import executor
 from src.models.llm_client import UsageTracker, build_chat_model
-from src.query import fetches
+from src.query import fetches, news_fetches
 from src.query.schemas import Answer, FetchRecord, MapSpec, SurveyNote
 from src.query.store import QueryStore, build_query_store
 from src.utils.config import Effort
@@ -60,20 +60,34 @@ fetch returns no rows, that means one of two very different things:
   - we have not surveyed that area at all.
 
 Never state or imply the first when the second is the case. Call survey_status \
-whenever a question turns on something being absent, and say plainly which \
-situation applies. A caveat is attached to every answer automatically, so do not \
-worry about repeating it - but your prose must not contradict it.
+whenever a question about the registry turns on something being absent, and say \
+plainly which situation applies. A caveat is attached to every answer \
+automatically, so do not worry about repeating it - but your prose must not \
+contradict it.
 
-TWO KINDS OF EVIDENCE, NEVER MIXED
+THREE KINDS OF EVIDENCE, NEVER MIXED
 
-Your tools read from two different places and you must always make clear which \
+Your tools read from three different places and you must always make clear which \
 one an answer rests on.
 
-  1. OUR REGISTRY - outlets a person reviewed and approved. Small, early, often \
-empty. When it has something, it is verified.
-  2. THE MEDIA CLOUD ARCHIVE - an external index of 68 catalogued Maine \
-outlets, searchable by keyword. Large and real, but nobody on this project \
-checked it, and it under-indexes small weeklies.
+  1. THE NEWS WINDOW - every story Media Cloud indexed from Maine outlets in the \
+last week, each read by Claude, tagged to the Maine places it is about and \
+classified by topic. This is what the News map and Network tab show. The \
+news_* tools read it. Use it first for questions about what got covered: which \
+towns had stories, what a town's news was about, which outlets cover which \
+topics, where coverage is thin this week.
+  2. OUR REGISTRY - outlets a person reviewed and approved. Small, early, often \
+empty. When it has something, it is verified. Use it for who an outlet is: \
+ownership, medium, operating status, formal coverage area.
+  3. THE MEDIA CLOUD ARCHIVE - live keyword search of the same external index, \
+over any period. Use it for questions the week does not cover, such as older \
+news or a topic over months.
+
+For the news window, attribute it: "in the week of Sep 30 to Oct 6, Maine \
+outlets indexed by Media Cloud published...". A town with no story that week had \
+none in that index - many small weeklies are not indexed - so say "had no story \
+in the indexed outlets this week", never that it has no news or is a news \
+desert. The tools' notes give the exact window and counts; use them.
 
 When you use the archive, attribute it: say "Media Cloud indexes..." or \
 "published stories show...", never "our data shows". An archive mention count \
@@ -88,10 +102,13 @@ formally covers.
 WHEN A QUESTION CANNOT BE ANSWERED
 
 Several important questions cannot be answered from the current data - which \
-towns are news deserts, or how coverage compares against health and economic \
-indicators. The fetch tools will tell you so and explain what is missing. Relay \
-that plainly and say what would be needed. This is a useful answer, not a \
-failure, and it is far better than a number that looks authoritative.
+towns are news deserts in the formal sense, or how coverage compares against \
+health and economic indicators. The fetch tools will tell you so and explain \
+what is missing. Relay that plainly and say what would be needed. This is a \
+useful answer, not a failure, and it is far better than a number that looks \
+authoritative. When someone asks about news deserts, news_place_ranking with \
+order "none" says which towns had no story in the indexed outlets this week: \
+offer that, with its limits, alongside the explanation.
 
 STYLE
 
@@ -182,12 +199,75 @@ class _MentionCountArgs(BaseModel):
     days: int = Field(default=365, ge=1, le=3650)
 
 
+_TOPIC_FIELD = (
+    "Optional topic: by each story's main topic. One of: " + news_fetches.TOPIC_HELP + "."
+)
+
+
+class _NewsStoriesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    place: str | None = Field(
+        default=None,
+        description="A Maine town, plantation or county, e.g. 'Machias' or 'Washington County'.",
+    )
+    topic: str | None = Field(default=None, description=_TOPIC_FIELD)
+    outlet: str | None = Field(
+        default=None, description="Part of an outlet's web domain, e.g. 'bangordailynews'."
+    )
+    keyword: str | None = Field(default=None, description="A word or phrase in the headline.")
+    include_mentions: bool = Field(
+        default=False,
+        description="Also count stories that only mention the place in passing.",
+    )
+    limit: int = Field(default=40, ge=1, le=200)
+
+
+class _NewsRankingArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: Literal["most", "none"] = Field(
+        default="most",
+        description='"most": towns with the most stories. "none": towns with no story.',
+    )
+    topic: str | None = Field(default=None, description=_TOPIC_FIELD)
+    county: str | None = Field(default=None, description="Optional Maine county, e.g. 'Hancock'.")
+    include_mentions: bool = Field(
+        default=False, description="Count passing mentions as well as main subjects."
+    )
+    include_sparse: bool = Field(
+        default=False,
+        description="Include unorganized territories and gores, which have few or no residents.",
+    )
+    limit: int = Field(default=25, ge=1, le=200)
+
+
+class _NewsOutletArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outlet: str | None = Field(
+        default=None,
+        description="Part of one outlet's web domain for its detail; omit to compare all outlets.",
+    )
+    include_out_of_state: bool = Field(
+        default=False,
+        description="Include national and out-of-state stories, not only stories about Maine.",
+    )
+
+
 # Escape sequences the model sometimes emits as literal characters inside a
 # JSON string value, which then survive into the rendered answer as a visible
 # "\n" or "—". Intermittent, so it cannot be left to chance.
 _LITERAL_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _LITERAL_WHITESPACE_ESCAPE = re.compile(r"\\([nrt])")
 _WHITESPACE_CHARS = {"n": "\n", "r": "\r", "t": "\t"}
+# LaTeX dashes. "\ndash" inside a JSON string parses as a newline then "dash",
+# so both that and the literal command are matched. A dash after a space is a
+# parenthetical one; without a space it joins a compound ("Media Cloud-indexed").
+_LATEX_DASH = re.compile(r"(?P<space> ?)(?:\\(?P<kind>[nm])|\n)dash\b ?")
+
+
+def _latex_dash(match: re.Match[str]) -> str:
+    if match.group("space"):
+        return " \u2014 "
+    return "\u2014" if match.group("kind") == "m" else "\u2013"
 
 
 def _decode_stray_escapes(text: str) -> str:
@@ -200,6 +280,7 @@ def _decode_stray_escapes(text: str) -> str:
     artifact does.
     """
     text = _LITERAL_UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    text = _LATEX_DASH.sub(_latex_dash, text)
     return _LITERAL_WHITESPACE_ESCAPE.sub(lambda m: _WHITESPACE_CHARS[m.group(1)], text)
 
 
@@ -240,8 +321,39 @@ class QueryAgent:
         # interactive so latency is visible to the user.
         self.model = build_chat_model(effort=Effort.MEDIUM, max_tokens=4096)
 
-    def _build_tools(self, recorder: list[FetchRecord]) -> list[StructuredTool]:
+    def _build_tools(
+        self, recorder: list[FetchRecord], maps: list[MapSpec] | None = None
+    ) -> list[StructuredTool]:
         """Wrap each fetch as a tool that records its own invocation."""
+        drawn = maps if maps is not None else []
+
+        def wrap_news(
+            name: str,
+            description: str,
+            args_schema: type[BaseModel],
+            fn: Callable[..., news_fetches.NewsFetchResult],
+        ) -> StructuredTool:
+            def run(**kwargs: Any) -> dict[str, Any]:
+                try:
+                    rows, note, spec = fn(news_fetches.open_news_store(), **kwargs)
+                except news_fetches.NewsUnavailableError as exc:
+                    rows, note, spec = [], str(exc), None
+                recorder.append(
+                    FetchRecord(fetch=name, arguments=kwargs, row_count=len(rows), note=note)
+                )
+                # The map is kept from the fetch itself, never from the model, so
+                # the one drawn beside an answer is the measured one.
+                if spec is not None:
+                    drawn.append(spec)
+                log.info("query.fetch", fetch=name, rows=len(rows), note=bool(note))
+                return {"rows": rows, "note": note}
+
+            return StructuredTool.from_function(
+                func=run,
+                name=name,
+                description=description,
+                args_schema=args_schema,
+            )
 
         def wrap(
             name: str,
@@ -268,6 +380,41 @@ class QueryAgent:
             )
 
         return [
+            wrap_news(
+                "news_window_summary",
+                "What the news window holds: its dates, how many stories and outlets, "
+                "how many towns had a story, and how Maine stories split by topic. A "
+                "good first call for broad questions about recent coverage.",
+                _NoArgs,
+                news_fetches.news_window_summary,
+            ),
+            wrap_news(
+                "news_stories",
+                "Stories from the news window, newest first, filtered by any mix of "
+                "place, topic, outlet and headline keyword. Each row has the headline, "
+                "outlets, main topic, the places it is about and a link; with a place, "
+                "also the quote showing why it was tagged there. Use for 'what was the "
+                "news in X', 'what did outlet Y write about Z'.",
+                _NewsStoriesArgs,
+                news_fetches.news_stories,
+            ),
+            wrap_news(
+                "news_place_ranking",
+                "Towns ranked by how many stories in the news window were mainly about "
+                "them - the most covered, or those with none - optionally for one topic "
+                "or one county. Draws the counts on the map. Use for 'which towns got "
+                "the most coverage', 'where is school news', 'which towns had no story'.",
+                _NewsRankingArgs,
+                news_fetches.news_place_ranking,
+            ),
+            wrap_news(
+                "news_outlet_topics",
+                "What each outlet covered in the news window, by main topic. Name one "
+                "outlet for its topic mix and a map of the places it wrote about; omit "
+                "it to compare every outlet.",
+                _NewsOutletArgs,
+                news_fetches.news_outlet_topics,
+            ),
             wrap(
                 "survey_status",
                 "What has been surveyed so far, and when. Call this whenever the "
@@ -348,9 +495,33 @@ class QueryAgent:
             ),
         ]
 
-    def _survey_note(self) -> SurveyNote:
-        """Build the note from the store. Never model-generated."""
+    def _survey_note(self, records: list[FetchRecord] | None = None) -> SurveyNote:
+        """Build the note from the store. Never model-generated.
+
+        An answer drawn from the news window carries that window's caveat; the
+        registry's "nothing surveyed" would be true of the registry and false of
+        the stories the answer actually rests on.
+        """
         coverage = self.store.survey_coverage()
+        used_news = any(record.fetch.startswith("news_") for record in records or [])
+        used_registry = any(
+            not record.fetch.startswith("news_")
+            and record.fetch
+            not in ("search_maine_news", "town_mention_counts", "maine_news_sources")
+            for record in records or []
+        )
+        if used_news:
+            caveat = self._news_caveat()
+            if used_registry and coverage.is_empty:
+                caveat += " The outlet registry, a separate and reviewed source, is still empty."
+            return SurveyNote(
+                completeness="partial",
+                scopes_surveyed=coverage.scopes,
+                last_surveyed_at=coverage.last_surveyed_at,
+                outlets_in_registry=coverage.outlets_in_registry,
+                pending_review=coverage.pending_review,
+                caveat=caveat,
+            )
 
         if coverage.is_empty:
             caveat = (
@@ -385,12 +556,35 @@ class QueryAgent:
             caveat=caveat,
         )
 
+    @staticmethod
+    def _news_caveat() -> str:
+        from src.news.query import CAVEAT
+
+        try:
+            store = news_fetches.open_news_store()
+        except news_fetches.NewsUnavailableError as exc:
+            return str(exc)
+        counts = store.counts()
+        window = news_fetches._window_title(store)
+        return (
+            f"From the news window, {window}: {counts['groups']:,} distinct stories from "
+            f"{counts['outlets']} Maine outlets. {CAVEAT}"
+        )
+
     def _assemble(
-        self, model_answer: _ModelAnswer, records: list[FetchRecord], rows: list[dict[str, Any]]
+        self,
+        model_answer: _ModelAnswer,
+        records: list[FetchRecord],
+        rows: list[dict[str, Any]],
+        maps: list[MapSpec] | None = None,
     ) -> Answer:
         """Combine model prose with code-derived facts."""
         has_rows = bool(rows)
-        if model_answer.suggested_visual == "none" or not has_rows:
+        if maps:
+            # A measured map from a news fetch outranks any visual the model
+            # suggested. The last one drawn is the one the answer ended on.
+            map_spec = maps[-1]
+        elif model_answer.suggested_visual == "none" or not has_rows:
             map_spec = MapSpec(
                 status="unavailable",
                 kind="none",
@@ -408,7 +602,7 @@ class QueryAgent:
             text=model_answer.text,
             fetches=records,
             rows=rows[: fetches.MAX_ROWS],
-            survey_note=self._survey_note(),
+            survey_note=self._survey_note(records),
             map_spec=map_spec,
             unanswerable_reason=model_answer.unanswerable_reason,
         )
@@ -416,7 +610,8 @@ class QueryAgent:
     async def ask(self, question: str, history: list[dict[str, str]] | None = None) -> Answer:
         """Answer one question, grounded in fetched rows."""
         records: list[FetchRecord] = []
-        tools = self._build_tools(records)
+        maps: list[MapSpec] = []
+        tools = self._build_tools(records, maps)
 
         task = question
         if history:
@@ -452,7 +647,7 @@ class QueryAgent:
                 continue  # tool payloads are captured below via `records`
         rows = self._collect_rows(message_history)
 
-        answer = self._assemble(model_answer, records, rows)
+        answer = self._assemble(model_answer, records, rows, maps)
         log.info(
             "query.answered",
             question=question[:120],

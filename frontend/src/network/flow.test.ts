@@ -11,6 +11,8 @@ const data: NetworkData = {
   tagged_groups: 0,
   total_groups: 0,
   caveat: "",
+  topics: [],
+  outlet_topics: [],
   places: [
     {
       id: "p:2301904000",
@@ -54,11 +56,46 @@ const data: NetworkData = {
     },
   ],
   links: [
-    { source: "o:bdn", target: "p:2301904000", role: "primary", scope: "local", stories: 10 },
-    { source: "o:bdn", target: "p:2302945000", role: "primary", scope: "local", stories: 3 },
-    { source: "o:weekly", target: "p:2302945000", role: "primary", scope: "local", stories: 1 },
-    { source: "o:weekly", target: "p:2302940000", role: "primary", scope: "local", stories: 2 },
-    { source: "o:bdn", target: "p:23029", role: "primary", scope: "local", stories: 4 },
+    {
+      source: "o:bdn",
+      target: "p:2301904000",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 10,
+    },
+    {
+      source: "o:bdn",
+      target: "p:2302945000",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 3,
+    },
+    {
+      source: "o:weekly",
+      target: "p:2302945000",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 1,
+    },
+    {
+      source: "o:weekly",
+      target: "p:2302940000",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 2,
+    },
+    {
+      source: "o:bdn",
+      target: "p:23029",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 4,
+    },
   ],
   outlets: [
     {
@@ -85,10 +122,38 @@ const data: NetworkData = {
     },
   ],
   county_links: [
-    { source: "o:bdn", county_geoid: "23019", role: "primary", scope: "local", stories: 10 },
-    { source: "o:bdn", county_geoid: "23029", role: "primary", scope: "local", stories: 3 },
-    { source: "o:weekly", county_geoid: "23029", role: "primary", scope: "local", stories: 1 },
-    { source: "o:bdn", county_geoid: "23029", role: "mentioned", scope: "local", stories: 5 },
+    {
+      source: "o:bdn",
+      county_geoid: "23019",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 10,
+    },
+    {
+      source: "o:bdn",
+      county_geoid: "23029",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 3,
+    },
+    {
+      source: "o:weekly",
+      county_geoid: "23029",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 1,
+    },
+    {
+      source: "o:bdn",
+      county_geoid: "23029",
+      role: "mentioned",
+      scope: "local",
+      topic: "government",
+      stories: 5,
+    },
   ],
 };
 
@@ -197,5 +262,18 @@ describe("buildFlow by town", () => {
   it("ranks towns busiest first", () => {
     const flow = buildFlow(data, town(), counties);
     expect(flow.counties.map((c) => c.geoid)).toEqual(["2301904000", "2302945000", "2302940000"]);
+  });
+});
+
+describe("buildFlow topics", () => {
+  it("applies the topic filter to county flows", () => {
+    const all = buildFlow(data, DEFAULT_CONTROLS, counties);
+    const none = buildFlow(
+      data,
+      withControls((c) => (c.hiddenTopics = ["government"])),
+      counties,
+    );
+    expect(all.total).toBeGreaterThan(0);
+    expect(none.total).toBe(0);
   });
 });

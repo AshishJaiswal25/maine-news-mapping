@@ -6,6 +6,7 @@ import {
   type NetworkControls,
   NODE_COLOURS,
   buildGraph,
+  buildTopicMatrix,
   neighbours,
   quantileBreaks,
 } from "./graph";
@@ -15,6 +16,8 @@ const data: NetworkData = {
   tagged_groups: 3,
   total_groups: 3,
   caveat: "",
+  topics: [],
+  outlet_topics: [],
   county_links: [],
   outlets: [
     {
@@ -73,10 +76,38 @@ const data: NetworkData = {
     },
   ],
   links: [
-    { source: "o:bdn", target: "p:bangor", role: "primary", scope: "local", stories: 2 },
-    { source: "o:bdn", target: "p:machias", role: "mentioned", scope: "regional", stories: 1 },
-    { source: "o:weekly", target: "p:machias", role: "primary", scope: "local", stories: 1 },
-    { source: "o:bdn", target: "p:bangor", role: "primary", scope: "national", stories: 5 },
+    {
+      source: "o:bdn",
+      target: "p:bangor",
+      role: "primary",
+      scope: "local",
+      topic: "government",
+      stories: 2,
+    },
+    {
+      source: "o:bdn",
+      target: "p:machias",
+      role: "mentioned",
+      scope: "regional",
+      topic: "government",
+      stories: 1,
+    },
+    {
+      source: "o:weekly",
+      target: "p:machias",
+      role: "primary",
+      scope: "local",
+      topic: "sports",
+      stories: 1,
+    },
+    {
+      source: "o:bdn",
+      target: "p:bangor",
+      role: "primary",
+      scope: "national",
+      topic: "government",
+      stories: 5,
+    },
   ],
 };
 
@@ -171,5 +202,78 @@ describe("quantileBreaks", () => {
     expect(breaks).toEqual([...breaks].sort((a, b) => a - b));
     expect(breaks[breaks.length - 1]).toBe(40);
     expect(quantileBreaks([0, 0])).toEqual([]);
+  });
+});
+
+describe("topics", () => {
+  const withTopics: NetworkData = {
+    ...data,
+    topics: [
+      {
+        id: "government",
+        label: "Local government and elections",
+        short: "Government",
+        covers: "",
+        stories: 4,
+        by_scope: { local: 3, national: 1 },
+      },
+      {
+        id: "sports",
+        label: "Sports and recreation",
+        short: "Sports",
+        covers: "",
+        stories: 1,
+        by_scope: { local: 1 },
+      },
+      { id: "health", label: "Health", short: "Health", covers: "", stories: 0, by_scope: {} },
+    ],
+    outlet_topics: [
+      // bdn ran three local government stories and one about sports.
+      { source: "o:bdn", topic: "government", scope: "local", stories: 3 },
+      { source: "o:bdn", topic: "sports", scope: "local", stories: 1 },
+      { source: "o:bdn", topic: "government", scope: "national", stories: 1 },
+      { source: "o:weekly", topic: "sports", scope: "local", stories: 1 },
+    ],
+  };
+
+  it("hides links whose main topic is filtered out", () => {
+    const graph = buildGraph(
+      withTopics,
+      controls((c) => (c.hiddenTopics = ["sports"])),
+    );
+    expect(graph.links.some((l) => l.source === "o:weekly")).toBe(false);
+    expect(graph.links.find((l) => l.target === "p:bangor")?.value).toBe(2);
+  });
+
+  it("counts each outlet's stories by topic within the allowed scopes", () => {
+    const matrix = buildTopicMatrix(withTopics, DEFAULT_CONTROLS);
+    expect(matrix.columns.map((c) => c.id)).toEqual(["government", "sports", "health"]);
+    // National is off by default: its government story is left out of both.
+    expect(matrix.columns[0].inScope).toBe(3);
+    const bdn = matrix.rows.find((r) => r.outlet.id === "o:bdn")!;
+    expect(bdn.total).toBe(4);
+    expect(bdn.cells.map((c) => c.count)).toEqual([3, 1, 0]);
+    expect(bdn.cells[0].share).toBeCloseTo(0.75);
+    // Busiest outlet first.
+    expect(matrix.rows[0].outlet.id).toBe("o:bdn");
+  });
+
+  it("drops hidden topics from the columns and from each row's share", () => {
+    const matrix = buildTopicMatrix(
+      withTopics,
+      controls((c) => (c.hiddenTopics = ["government"])),
+    );
+    expect(matrix.columns.map((c) => c.id)).toEqual(["sports", "health"]);
+    const bdn = matrix.rows.find((r) => r.outlet.id === "o:bdn")!;
+    expect(bdn.total).toBe(1);
+    expect(bdn.cells[0].share).toBe(1);
+  });
+
+  it("leaves out outlets with nothing in view", () => {
+    const matrix = buildTopicMatrix(
+      withTopics,
+      controls((c) => (c.hiddenTopics = ["sports", "health"])),
+    );
+    expect(matrix.rows.map((r) => r.outlet.id)).toEqual(["o:bdn"]);
   });
 });

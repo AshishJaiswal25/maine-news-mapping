@@ -86,6 +86,13 @@ class MapLayer(BaseModel):
     values: dict[str, float] = Field(
         default_factory=dict, description="Feature id to value, for value_join mode."
     )
+    county_values: dict[str, float] | None = Field(
+        default=None,
+        description=(
+            "County GEOID to value, when the source counted counties itself. Used "
+            "instead of summing towns, which counts a two-town story twice."
+        ),
+    )
     geojson: dict[str, Any] | None = None
 
 
@@ -104,6 +111,16 @@ class MapRenderer(BaseModel):
     breaks: list[float] = Field(
         default_factory=list, description="Class break upper bounds, ascending."
     )
+    county_breaks: list[float] = Field(
+        default_factory=list, description="Class breaks for the county view, ascending."
+    )
+    zero_style: Literal["alert", "quiet"] = Field(
+        default="alert",
+        description=(
+            '"quiet" draws a measured zero in neutral grey: in a week of news most '
+            "towns have no story, which is ordinary rather than alarming."
+        ),
+    )
     ramp: Literal["sequential", "diverging"] = "sequential"
 
     @model_validator(mode="after")
@@ -118,6 +135,13 @@ class MapLegend(BaseModel):
 
     title: str = ""
     show: bool = True
+    zero_label: str | None = Field(
+        default=None, description='Label for a measured zero, e.g. "no story this week".'
+    )
+    complete: bool = Field(
+        default=False,
+        description="Every unit was measured, so no area is drawn as not surveyed.",
+    )
 
 
 class MapPopup(BaseModel):
