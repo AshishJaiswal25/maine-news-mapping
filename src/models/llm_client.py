@@ -42,8 +42,13 @@ class ModelPricing:
 
     @property
     def cache_write_per_mtok(self) -> float:
-        """Cache writes bill at roughly 1.25x the input rate."""
+        """Five-minute cache writes bill at 1.25x the input rate."""
         return self.input_per_mtok * 1.25
+
+    @property
+    def cache_write_1h_per_mtok(self) -> float:
+        """One-hour cache writes bill at 2x the input rate."""
+        return self.input_per_mtok * 2.0
 
 
 # Rates as of the model table current at build time. Costs shown to users are

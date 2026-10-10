@@ -722,16 +722,23 @@ def _run_tagger(
                 fg=typer.colors.YELLOW,
             )
             break
-        batch_id = tagger.submit_batch(chunk)
-        typer.echo(
-            f"Submitted batch {batch_id} ({len(chunk)} of {len(requests)} remaining). "
-            "Waiting; Ctrl-C is safe, resume with --resume."
-        )
-        outcomes = tagger.wait_and_collect(on_poll=report)
-        typer.secho(
-            f"collected: {outcomes}; spent this month ${store.spent_this_month():.2f}",
-            bold=True,
-        )
+        typer.echo("Warming the prompt cache with one story first...")
+        tagger.warm_cache(chunk[0])
+        chunk = chunk[1:]
+        if chunk:
+            batch_id = tagger.submit_batch(chunk)
+            typer.echo(
+                f"Submitted batch {batch_id} ({len(chunk)} of {len(requests)} remaining). "
+                "Waiting; Ctrl-C is safe, resume with --resume."
+            )
+            outcomes = tagger.wait_and_collect(on_poll=report)
+            hits = tagger.cache_hit_share(batch_id)
+            typer.secho(
+                f"collected: {outcomes}; read the cache on "
+                f"{'?' if hits is None else f'{hits:.0%}'} of requests; "
+                f"spent this month ${store.spent_this_month():.2f}",
+                bold=True,
+            )
         requests = tagger.prepare()
 
 

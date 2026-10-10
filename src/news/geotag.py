@@ -138,11 +138,20 @@ def _cost(usage: Any, model: str, *, batch: bool) -> tuple[float, int, int, int]
     output_tokens = getattr(usage, "output_tokens", 0) or 0
     cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
     cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    # Writes are priced by TTL: 1.25x for five minutes, 2x for an hour. The
+    # usage breakdown says which; without it, every write here is the 1-hour
+    # kind, because that is the only TTL these requests ask for.
+    creation = getattr(usage, "cache_creation", None)
+    write_5m = getattr(creation, "ephemeral_5m_input_tokens", None) if creation else None
+    write_1h = getattr(creation, "ephemeral_1h_input_tokens", None) if creation else None
+    if write_5m is None and write_1h is None:
+        write_5m, write_1h = 0, cache_write
     cost = (
         input_tokens * price.input_per_mtok
         + output_tokens * price.output_per_mtok
         + cache_read * price.cache_read_per_mtok
-        + cache_write * price.cache_write_per_mtok
+        + (write_5m or 0) * price.cache_write_per_mtok
+        + (write_1h or 0) * price.cache_write_1h_per_mtok
     ) / 1_000_000
     if batch:
         cost *= BATCH_DISCOUNT
@@ -266,11 +275,15 @@ class StoryTagger:
         discount = BATCH_DISCOUNT if batch else 1.0
 
         def total(output_per: float, cached: bool) -> float:
+            # Best case: the prompt is written to the cache once and read by
+            # every other request. Worst case: every request misses and writes
+            # it again, at the 1-hour write price. Batches do not guarantee
+            # cache hits, so the worst case is a real outcome, not a bound.
             system_cost = (
-                system_tokens * price.cache_write_per_mtok
+                system_tokens * price.cache_write_1h_per_mtok
                 + (n - 1) * system_tokens * price.cache_read_per_mtok
                 if cached
-                else n * system_tokens * price.input_per_mtok
+                else n * system_tokens * price.cache_write_1h_per_mtok
             )
             return (
                 (
@@ -315,19 +328,36 @@ class StoryTagger:
     ) -> list[PreparedRequest]:
         """The largest leading slice of ``requests`` whose worst case fits the budget.
 
-        Worst case per story is the estimate's high bound (no cache hits, output
-        at 1.3x the measured mean). Once a batch has completed, its measured
-        per-story cost times 1.5 replaces that when it is lower: by then the
-        real figure is known, and the no-cache bound overstates it severalfold.
+        Worst case per story is the estimate's high bound: every request
+        missing the cache and writing the prompt again, output at 1.3x the
+        measured mean. A cheaper measured cost from an earlier batch is not
+        used: that batch's cache hits are no promise for this one, and trusting
+        it once let a batch run at six times its plan.
         """
         if not requests or remaining_usd <= 0:
             return []
-        high = self.estimate(requests, batch=True)["high_usd"] / len(requests)
-        measured = self.store.get_meta(self._key("batch_cost_per_story"))
-        per_story = min(high, measured * 1.5) if measured else high
+        per_story = self.estimate(requests, batch=True)["high_usd"] / len(requests)
         if per_story <= 0:
             return requests
         return requests[: int(remaining_usd // per_story)]
+
+    def warm_cache(self, request: PreparedRequest) -> str:
+        """Send one request on its own, so the prompt is in the cache for the batch.
+
+        A batch's requests run in parallel and may all miss a cold cache, each
+        paying to write the prompt. One synchronous request first writes it
+        once; it has the same parameters as the batch's, so they share the
+        cache entry. Its answer is kept like any other.
+        """
+        message = _client().messages.create(**request.params)
+        return self._record(request, message, batch_id=None)
+
+    def cache_hit_share(self, batch_id: str) -> float | None:
+        """Share of a batch's requests that read the prompt from the cache."""
+        runs = [r for r in self._runs().values() if r["batch_id"] == batch_id]
+        if not runs:
+            return None
+        return sum(1 for r in runs if (r.get("cache_read_tokens") or 0) > 0) / len(runs)
 
     # --- results -------------------------------------------------------------------
 

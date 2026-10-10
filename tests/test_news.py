@@ -402,10 +402,9 @@ def test_fit_to_budget_never_plans_past_the_cap(
     planned = len(tagger.fit_to_budget(requests, 1.0))
     assert planned >= 45 and planned * 0.02 <= 1.0
     assert tagger.fit_to_budget(requests, 0.01) == []
-    # A measured batch cost tightens the bound, but only downward.
+    # A cheap earlier batch never loosens the worst case: its cache hits are
+    # no promise for the next one.
     store.set_meta("geotag_batch_cost_per_story", 0.004)
-    assert len(tagger.fit_to_budget(requests, 1.0)) == 100
-    store.set_meta("geotag_batch_cost_per_story", 1.0)
     assert len(tagger.fit_to_budget(requests, 1.0)) == planned
 
 
@@ -892,3 +891,24 @@ def test_spend_cap_counts_only_this_month(store: NewsStore) -> None:
     assert store.spent_this_month() == pytest.approx(1.5)
     assert store.spent_usd() == pytest.approx(5.5)  # the lifetime ledger keeps everything
     assert store.get_meta("spend_by_month")[this_month] == pytest.approx(1.5)
+
+
+def test_one_hour_cache_writes_bill_at_twice_the_input_rate() -> None:
+    from types import SimpleNamespace
+
+    from src.news.geotag import _cost
+
+    usage = SimpleNamespace(
+        input_tokens=0,
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=1_000_000,
+        cache_creation=SimpleNamespace(
+            ephemeral_5m_input_tokens=0, ephemeral_1h_input_tokens=1_000_000
+        ),
+    )
+    cost, *_ = _cost(usage, "claude-opus-5-5", batch=False)
+    assert cost == pytest.approx(8.0)  # $4 input x 2
+    # Without the breakdown, a write here is taken to be the 1-hour kind.
+    usage.cache_creation = None
+    assert _cost(usage, "claude-opus-5-5", batch=True)[0] == pytest.approx(4.0)
