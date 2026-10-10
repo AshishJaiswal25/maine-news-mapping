@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Maine News Map: daily news update at 6:00. If the Mac is asleep at 6:00,
+  macOS runs it when the Mac wakes. Output goes to logs/daily-update.log in
+  the project. Remove with:
+    launchctl bootout gui/$(id -u)/com.mainenewsmap.daily-update
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.mainenewsmap.daily-update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/Users/ashish/Pressforward.Main/scripts/daily-update.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/ashish/Pressforward.Main</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>6</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/ashish/Pressforward.Main/logs/daily-update.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ashish/Pressforward.Main/logs/daily-update.log</string>
+</dict>
+</plist>

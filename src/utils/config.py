@@ -50,7 +50,8 @@ class Settings(BaseSettings):
 
     # --- Anthropic -----------------------------------------------------------
     anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY")
-    llm_model: str = "claude-opus-5"
+    # Reasoning: the Ask tab and the collection agent.
+    llm_model: str = "claude-opus-5-5"
     llm_model_cheap: str = "claude-haiku-4-5"
     llm_effort: Effort = Effort.HIGH
     llm_max_tokens: int = Field(default=16_000, ge=1024, le=128_000)
@@ -80,7 +81,8 @@ class Settings(BaseSettings):
     # Each update re-pulls this many of the most recent days, because Media
     # Cloud adds stories a day or two late. Stories already stored are skipped.
     news_refetch_days: int = Field(default=3, ge=1, le=14)
-    news_geotag_model: str = "claude-opus-5-5"
+    # Tagging each story with places and topics: a narrow, high-volume task.
+    news_geotag_model: str = "claude-sonnet-5-5"
     news_geotag_effort: Effort = Effort.MEDIUM
     # Spend cap per calendar month (UTC), across geotag and topic batches.
     # Checked against each batch's worst case before it is sent, so a run
