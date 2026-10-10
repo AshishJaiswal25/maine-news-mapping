@@ -150,6 +150,10 @@ class Settings(BaseSettings):
     # project's per-branch preview URLs. Anchor it: an unanchored pattern
     # would admit any site whose name merely contains the project's.
     api_cors_origin_regex: str | None = None
+    # A built frontend (`npm run build` output) to serve from this API, so one
+    # service hosts the site and its data on one origin and needs no CORS.
+    # Unset in development, where Vite serves the frontend itself.
+    frontend_dist: Path | None = None
 
     # --- Collection guardrails ----------------------------------------------
     run_cost_ceiling_usd: float = Field(default=5.0, gt=0)

@@ -4,12 +4,18 @@ CORS is the only configuration of substance. The frontend runs on its own dev
 server during development, so the browser treats it as a different origin from
 this API even though both are local; without an explicit allowance every
 request fails in a way that looks like the server being down.
+
+Deployed, the API can also serve the built frontend (``MNEM_FRONTEND_DIST``).
+Site and data then share one origin, so the browser never needs CORS at all.
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from src.api.routes import router
 from src.utils.config import settings
@@ -41,8 +47,26 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type"],
     )
 
+    # The network and boundary payloads are several hundred KB of JSON that
+    # compresses about tenfold; a free instance's first load is slow enough.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.include_router(router)
-    log.info("api.created", cors_origins=settings.api_cors_origins)
+
+    # Mounted after the API routes, which therefore always win. The interface
+    # is a single page with no client-side routes, so "/" is its only entry.
+    dist = settings.frontend_dist
+    if dist is not None and (dist / "index.html").is_file():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        async def index() -> FileResponse:
+            return FileResponse(dist / "index.html")
+
+    log.info(
+        "api.created",
+        cors_origins=settings.api_cors_origins,
+        frontend=str(dist) if dist else None,
+    )
     return app
 
 

@@ -212,6 +212,17 @@ The **Ask** tab answers plain-language questions from the same stories: what the
 
 The **Network** tab filters the outlet-to-place graph, the flow view and the table by topic, and adds a **Topics** view: an outlet-by-topic matrix showing what each newsroom covered, as counts or as each outlet's share of its own stories. Every count uses a story's main topic only, so a story is never counted twice; secondary topics appear on each story.
 
+### Deploying
+
+One Render web service hosts the whole site: the Docker image builds the interface and serves it from the same FastAPI app as the data, so there is one URL and no CORS to configure. Data comes from `deploy/snapshot/`, a copy of the news database with every article body removed.
+
+```bash
+.venv/bin/python main.py news snapshot   # after each week's geotag run
+git push origin main                     # Render rebuilds automatically
+```
+
+To create the service: Render dashboard → New → Blueprint → this repository (`render.yaml`), then enter `ANTHROPIC_API_KEY` (for the Ask tab) and optionally `MNEM_MEDIACLOUD_API_KEY`. The free plan sleeps after 15 idle minutes, so open the site a minute before showing it.
+
 The basemap is OpenStreetMap, which needs no credential.
 Switching to an Esri basemap is one line once an API key exists.
 

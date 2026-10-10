@@ -1,9 +1,10 @@
-# Render blueprint for the read API. Create it from the Render dashboard:
-# New -> Blueprint -> pick this repository. Secrets marked `sync: false` are
-# asked for once in the dashboard and never live in git.
+# Render blueprint for the whole site: the interface and its API, one service
+# on one origin. Create it from the Render dashboard: New -> Blueprint -> pick
+# this repository. Secrets marked `sync: false` are asked for once in the
+# dashboard and never live in git.
 services:
   - type: web
-    name: maine-news-api
+    name: maine-news-map
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
@@ -13,12 +14,6 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: MNEM_MEDIACLOUD_API_KEY
-        sync: false
-      # The Vercel site, e.g. ["https://maine-news-map.vercel.app"].
-      - key: MNEM_API_CORS_ORIGINS
-        sync: false
-      # Vercel preview deployments, e.g. ^https://maine-news-map-[a-z0-9-]+\.vercel\.app$
-      - key: MNEM_API_CORS_ORIGIN_REGEX
         sync: false
       # Public-question limits: total spend per day, questions per visitor
       # per hour, and the ceiling on any single question.

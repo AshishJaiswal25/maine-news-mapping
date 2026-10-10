@@ -1,9 +1,12 @@
-# Only src/, requirements-api.txt and deploy/snapshot go into the image.
+# Only src/, requirements-api.txt, deploy/snapshot and the frontend source go
+# into the build; the frontend is compiled inside the image.
 .venv
 .git
 .env
 .env.*
-frontend
+frontend/node_modules
+frontend/dist
+frontend/tsconfig.tsbuildinfo
 data
 logs
 tests

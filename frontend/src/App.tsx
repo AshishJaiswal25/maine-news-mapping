@@ -38,7 +38,6 @@ import { MapPanel } from "./map/MapPanel";
 import { hasMapContent } from "./map/applySpec";
 import { NetworkView } from "./network/NetworkView";
 import { NewsPanel } from "./news/NewsPanel";
-import { SurveyBanner } from "./SurveyBanner";
 
 type Mode = "news" | "ask";
 type Workspace = "map" | "network";
@@ -181,10 +180,13 @@ export default function App() {
     [coverage],
   );
 
-  const spec = mode === "news" ? (news?.spec ?? null) : (activeTurn?.answer?.map_spec ?? null);
-  const note = mode === "news" ? (news?.note ?? null) : (activeTurn?.answer?.survey_note ?? null);
-  // An Ask answer built on the news window is about that index, not the registry survey.
-  const fromNewsWindow = activeTurn?.answer?.fetches.some((f) => f.fetch.startsWith("news_"));
+  // An answer that drew nothing leaves the week's news map in place, rather than
+  // a blank state map that would read as "nothing here was ever looked at".
+  const answer = activeTurn?.answer;
+  const answerDrew = answer != null && hasMapContent(answer.map_spec);
+  const spec = mode === "news" || !answerDrew ? (news?.spec ?? null) : (answer?.map_spec ?? null);
+  const note =
+    mode === "news" || !answerDrew ? (news?.note ?? null) : (answer?.survey_note ?? null);
 
   const active = workspace === "network" ? "network" : mode;
   const tabs = (
@@ -244,12 +246,6 @@ export default function App() {
           )}
         </div>
         <main className="map-side">
-          {mode !== "news" && (
-            <SurveyBanner
-              note={note}
-              label={fromNewsWindow ? "News window · Media Cloud index" : undefined}
-            />
-          )}
           <MapPanel
             spec={spec}
             note={note}

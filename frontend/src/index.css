@@ -445,34 +445,6 @@ body {
   min-height: 0;
 }
 
-/* Always visible. This must never become a tooltip or a collapsible. */
-.survey-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 14px;
-  font-size: 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--warn-bg);
-}
-.survey-banner .pill {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: #fff;
-  border: 1px solid var(--warn-border);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.survey-banner .scopes {
-  color: var(--muted);
-}
-.survey-scoped {
-  background: #eef7ee;
-  border-color: #cde3cd;
-}
-
 .map-panel {
   position: relative;
   flex: 1;
