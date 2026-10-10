@@ -557,10 +557,14 @@ def _require_geo() -> None:
 @news_app.command("ingest")
 def news_ingest(
     days: Annotated[
-        int | None, typer.Option("--days", min=1, max=90, help="Window length; default 7.")
+        int | None,
+        typer.Option("--days", min=1, max=90, help="Days the window keeps; default 31."),
     ] = None,
+    full: Annotated[
+        bool, typer.Option("--full", help="Re-fetch the whole window, not just the newest days.")
+    ] = False,
 ) -> None:
-    """Pull every Maine story in the window from Media Cloud (free, rate-limited)."""
+    """Add the newest Maine stories from Media Cloud to the rolling window (free)."""
     configure_logging()
     from src.news import pipeline
     from src.sources import mediacloud
@@ -569,11 +573,12 @@ def news_ingest(
         typer.secho("MNEM_MEDIACLOUD_API_KEY is not set.", fg=typer.colors.RED)
         raise typer.Exit(code=1)
     typer.echo("Listing stories (Media Cloud allows ~2 requests/minute; pages are 1000)...")
-    summary = pipeline.ingest(_news_store(), days=days)
+    summary = pipeline.ingest(_news_store(), days=days, full=full)
     window = summary["window"]
     typer.secho(
-        f"{window['start']} to {window['end']}: {summary['kept']} stories kept "
-        f"({summary['added']} new, {summary['pruned']} pruned as out of window)",
+        f"Window {window['start']} to {window['end']} ({window['days']} days). Fetched from "
+        f"{window['fetched_from']}: {summary['kept']} stories, {summary['added']} new; "
+        f"{summary['pruned']} older than the window removed.",
         bold=True,
     )
     if summary["skipped_non_maine"]:
@@ -621,9 +626,10 @@ def news_dedup() -> None:
 @news_app.command("run")
 def news_run(
     days: Annotated[int | None, typer.Option("--days", min=1, max=90)] = None,
+    full: Annotated[bool, typer.Option("--full")] = False,
 ) -> None:
     """Ingest, fetch text, and dedup. Everything except the paid geotag step."""
-    news_ingest(days=days)
+    news_ingest(days=days, full=full)
     news_fetch_text(retry_failed=False, limit=None)
     news_dedup()
     typer.echo("\nNext: python main.py news geotag --sample 20, then python main.py news geotag")
@@ -640,7 +646,7 @@ def _run_tagger(
 ) -> None:
     """Estimate, confirm, then tag: shared by ``news geotag`` and ``news topics``.
 
-    Both draw on one spend ledger and one cap (MNEM_NEWS_GEOTAG_COST_CEILING_USD).
+    Both draw on one spend ledger and one monthly cap (MNEM_NEWS_GEOTAG_COST_CEILING_USD).
     """
     store = tagger.store
     pending_batch = tagger.pending_batch()
@@ -656,7 +662,7 @@ def _run_tagger(
             )
         )
         typer.secho(f"collected: {outcomes}", bold=True)
-        typer.echo(f"spent so far: ${store.counts()['geotag_cost_usd']:.2f}")
+        typer.echo(f"spent this month: ${store.spent_this_month():.2f}")
         return
 
     requests = tagger.prepare(limit=sample)
@@ -666,7 +672,7 @@ def _run_tagger(
 
     est = tagger.estimate(requests, batch=sample is None)
     ceiling = settings.news_geotag_cost_ceiling_usd
-    spent = store.counts()["geotag_cost_usd"]
+    spent = store.spent_this_month()
     typer.echo(
         f"{est['requests']} stories ({est['headline_only']} headline-only) for {noun} with "
         f"{est['model']} at {est['effort']} effort, "
@@ -677,7 +683,7 @@ def _run_tagger(
         f"({est['output_basis']}; system prompt {est['system_tokens']} tokens)",
         bold=True,
     )
-    typer.echo(f"  spent so far ${spent:.2f} of the ${ceiling:.2f} cap")
+    typer.echo(f"  spent this month ${spent:.2f} of the ${ceiling:.2f} monthly cap")
     if estimate_only:
         return
 
@@ -689,7 +695,7 @@ def _run_tagger(
             raise typer.Exit()
         outcomes = tagger.run_direct(requests)
         typer.secho(f"sample: {outcomes}", bold=True)
-        typer.echo(f"spent so far: ${store.counts()['geotag_cost_usd']:.2f}")
+        typer.echo(f"spent this month: ${store.spent_this_month():.2f}")
         typer.echo("Inspect with: python main.py news status --places")
         return
 
@@ -707,12 +713,12 @@ def _run_tagger(
         )
 
     while requests:
-        spent = store.counts()["geotag_cost_usd"]
+        spent = store.spent_this_month()
         chunk = tagger.fit_to_budget(requests, ceiling - spent)
         if not chunk:
             typer.secho(
                 f"Stopping: ${spent:.2f} spent, and the next story's worst case would pass the "
-                f"${ceiling:.2f} cap. {len(requests)} stories remain without {noun}.",
+                f"${ceiling:.2f} monthly cap. {len(requests)} stories remain without {noun}.",
                 fg=typer.colors.YELLOW,
             )
             break
@@ -723,7 +729,7 @@ def _run_tagger(
         )
         outcomes = tagger.wait_and_collect(on_poll=report)
         typer.secho(
-            f"collected: {outcomes}; spent so far ${store.counts()['geotag_cost_usd']:.2f}",
+            f"collected: {outcomes}; spent this month ${store.spent_this_month():.2f}",
             bold=True,
         )
         requests = tagger.prepare()
@@ -793,6 +799,28 @@ def news_topics(
         yes=yes,
         resume=resume,
     )
+
+
+@news_app.command("update")
+def news_update(
+    yes: Annotated[
+        bool, typer.Option("--yes", help="Tag without asking (for schedulers).")
+    ] = False,
+    snapshot: Annotated[
+        bool, typer.Option("--snapshot/--no-snapshot", help="Write the deploy snapshot after.")
+    ] = True,
+) -> None:
+    """The daily cycle: add the newest stories, tag them, refresh the snapshot.
+
+    Only new stories are fetched and tagged, so a day's run costs about a
+    day's worth of stories. Tagging stops before the monthly cap.
+    """
+    news_run(days=None, full=False)
+    typer.echo("")
+    news_geotag(sample=None, estimate_only=False, yes=yes, resume=False)
+    if snapshot:
+        typer.echo("")
+        news_snapshot(out="deploy/snapshot")
 
 
 @news_app.command("snapshot")

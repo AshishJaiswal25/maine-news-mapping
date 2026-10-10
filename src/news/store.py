@@ -188,6 +188,12 @@ class NewsStore:
                 count += cursor.rowcount
         return count
 
+    def earliest_published(self) -> str | None:
+        """The oldest publication date stored, as an ISO date."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MIN(substr(published_at, 1, 10)) FROM stories").fetchone()
+        return row[0] if row and row[0] else None
+
     def stories(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM stories ORDER BY published_at, id").fetchall()
@@ -406,9 +412,25 @@ class NewsStore:
 
     # --- spend ledger ----------------------------------------------------------
 
-    def add_spend(self, usd: float) -> None:
+    def add_spend(self, usd: float, *, month: str | None = None) -> None:
         """Record money spent. Never decremented: runs can be deleted, spend cannot."""
+        by_month = self._spend_by_month()
+        key = month or datetime.now(UTC).strftime("%Y-%m")
+        by_month[key] = by_month.get(key, 0.0) + usd
+        self.set_meta("spend_by_month", by_month)
         self.set_meta("geotag_spent_usd", self.spent_usd() + usd)
+
+    def _spend_by_month(self) -> dict[str, float]:
+        stored = self.get_meta("spend_by_month")
+        if stored is None:
+            # Ledgers from before the monthly cap: everything so far is taken
+            # to have been spent this month, which errs toward stopping early.
+            stored = {datetime.now(UTC).strftime("%Y-%m"): self.spent_usd()}
+        return {key: float(value) for key, value in stored.items()}
+
+    def spent_this_month(self) -> float:
+        """Spend in the current calendar month (UTC): what the cap is checked against."""
+        return self._spend_by_month().get(datetime.now(UTC).strftime("%Y-%m"), 0.0)
 
     def spent_usd(self) -> float:
         """Total model spend for this database (geotags and topics), including

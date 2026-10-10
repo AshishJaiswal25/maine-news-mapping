@@ -188,10 +188,11 @@ Answers are rendered by swapping the layer's renderer rather than reloading its 
 
 ### The news map
 
-The interface opens on a second mode, **News map**: every story Media Cloud indexed from Maine outlets in the last seven days, geotagged by Claude.
+The interface opens on a second mode, **News map**: every story Media Cloud indexed from Maine outlets over a rolling window of up to 31 days (`MNEM_NEWS_WINDOW_DAYS`), geotagged by Claude. Each update adds the newest days and, once the window is full, drops the oldest.
 
 ```bash
-.venv/bin/python main.py news run                 # ingest, fetch article text, dedup (free)
+.venv/bin/python main.py news update             # the daily cycle: run + geotag + snapshot
+.venv/bin/python main.py news run                 # ingest the newest days, fetch article text, dedup (free)
 .venv/bin/python main.py news geotag --sample 20  # tag a few directly; check quality and cost
 .venv/bin/python main.py news geotag              # tag the rest in one Message Batch (half price)
 .venv/bin/python main.py news topics              # topics for stories geotagged before topics existed
@@ -211,6 +212,10 @@ Counts describe Media Cloud's index, not every newsroom in Maine - the banner sa
 The **Ask** tab answers plain-language questions from the same stories: what the news was in a town, which towns had the most or no stories (for a topic or a county), what an outlet covers. Those answers draw their counts on the map and carry the window's caveat; questions about who an outlet is still go to the reviewed registry, and older news to a live Media Cloud search. The four news tools are in `src/query/news_fetches.py`.
 
 The **Network** tab filters the outlet-to-place graph, the flow view and the table by topic, and adds a **Topics** view: an outlet-by-topic matrix showing what each newsroom covered, as counts or as each outlet's share of its own stories. Every count uses a story's main topic only, so a story is never counted twice; secondary topics appear on each story.
+
+### Updating every day
+
+`scripts/daily-update.sh` runs `news update --yes` and pushes the refreshed snapshot to `main`, so Render redeploys with the new days. Only new stories are fetched and tagged: about 265 a day, roughly $1. Each run re-fetches the last three days (`MNEM_NEWS_REFETCH_DAYS`) to catch stories Media Cloud indexes late. Tagging stops before `MNEM_NEWS_GEOTAG_COST_CEILING_USD`, which is a cap per calendar month.
 
 ### Deploying
 

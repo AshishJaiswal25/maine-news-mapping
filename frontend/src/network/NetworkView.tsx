@@ -517,7 +517,7 @@ function DetailDrawer({
         {outlet && (
           <div>
             <strong>{outlet.stories}</strong>
-            <span>stories this week</span>
+            <span>stories in this period</span>
           </div>
         )}
       </div>

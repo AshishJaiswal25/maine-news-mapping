@@ -12,7 +12,7 @@ the registry fetches - it tells the model when a result is empty or cut short
 and what that means. ``map_spec`` is built here, from counts, never by the
 model, so a map drawn beside an answer is always the measured one.
 
-A town with no story here had none in Media Cloud's index that week. That is a
+A town with no story here had none in Media Cloud's index in the window. That is a
 measurement of the index, not of Maine, and every note that reports a zero
 says so.
 """
@@ -297,7 +297,7 @@ def news_stories(
         note = (
             f"No story {filters or 'matched'} {window}. Every story Media Cloud indexed "
             "from Maine outlets in the window was checked, so this is a finding about that "
-            "index for this week, not about all Maine news."
+            "index for this period, not about all Maine news."
         )
     elif total > limit:
         note = f"{total} stories {filters} {window}; showing the newest {limit}."

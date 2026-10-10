@@ -800,3 +800,95 @@ def test_ask_answer_from_news_carries_the_window_caveat(news_fetch: Any) -> None
     # A registry-only answer keeps the registry's own caveat.
     registry = agent._survey_note([FetchRecord(fetch="registry_summary")])
     assert "registry is empty" in registry.caveat
+
+
+# --- rolling window ------------------------------------------------------------------
+
+
+def test_plan_fetch_resumes_near_the_last_run_and_stays_in_the_window() -> None:
+    import datetime as dt
+
+    from src.news.pipeline import plan_fetch
+
+    d = dt.date
+    # No previous run: fetch the whole window.
+    assert plan_fetch(d(2026, 10, 10), 31, None, 3) == (d(2026, 9, 10), d(2026, 9, 10))
+    # Resume three days before the last run ended, to catch late arrivals.
+    assert plan_fetch(d(2026, 10, 10), 31, d(2026, 10, 6), 3) == (d(2026, 9, 10), d(2026, 10, 4))
+    # After a long gap, never reach back past the window.
+    assert plan_fetch(d(2026, 12, 1), 31, d(2026, 10, 6), 3) == (d(2026, 11, 1), d(2026, 11, 1))
+
+
+def test_window_grows_from_the_first_story_then_rolls(
+    store: NewsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime as real_dt
+    from types import SimpleNamespace
+
+    from src.news import pipeline
+
+    def days(first: real_dt.date, last: real_dt.date) -> list[dict[str, Any]]:
+        out, day = [], first
+        while day <= last:
+            out.append(
+                {
+                    "id": day.isoformat(),
+                    "url": f"https://www.bangordailynews.com/{day.isoformat()}/story/",
+                    "title": f"Bangor council meets on {day.isoformat()}",
+                    "media_name": "bangordailynews.com",
+                    "publish_date": day.isoformat(),
+                }
+            )
+            day += real_dt.timedelta(days=1)
+        return out
+
+    asked: list[tuple[real_dt.date, real_dt.date]] = []
+
+    def run(today: real_dt.date) -> dict[str, Any]:
+        class Today(real_dt.date):
+            @classmethod
+            def today(cls) -> real_dt.date:  # type: ignore[override]
+                return today
+
+        monkeypatch.setattr(
+            pipeline,
+            "dt",
+            SimpleNamespace(date=Today, datetime=real_dt.datetime, timedelta=real_dt.timedelta),
+        )
+
+        def fake_window(start: real_dt.date, end: real_dt.date) -> list[dict[str, Any]]:
+            asked.append((start, end))
+            return days(start, end)
+
+        monkeypatch.setattr(pipeline.mediacloud, "iter_window", fake_window)
+        return pipeline.ingest(store, days=31)
+
+    d = real_dt.date
+    first = run(d(2026, 10, 6))  # an empty database fetches the whole window
+    assert asked[-1] == (d(2026, 9, 6), d(2026, 10, 6))
+    store.prune_before("2026-09-30")  # as though collection had started on Sep 30
+    store.set_meta("window", {"start": "2026-09-30", "end": "2026-10-06", "days": 7})
+
+    grown = run(d(2026, 10, 10))
+    assert asked[-1] == (d(2026, 10, 4), d(2026, 10, 10))  # only the newest days
+    assert grown["window"]["start"] == "2026-09-30" and grown["window"]["days"] == 11
+    assert grown["added"] == 4 and grown["pruned"] == 0
+
+    full = run(d(2026, 10, 30))
+    assert full["window"]["start"] == "2026-09-30" and full["window"]["days"] == 31
+
+    rolled = run(d(2026, 11, 2))
+    assert rolled["window"]["start"] == "2026-10-03" and rolled["window"]["days"] == 31
+    assert rolled["pruned"] == 3  # Sep 30, Oct 1 and Oct 2 dropped off
+    assert first["window"]["days"] == 31
+
+
+def test_spend_cap_counts_only_this_month(store: NewsStore) -> None:
+    from datetime import UTC, datetime
+
+    this_month = datetime.now(UTC).strftime("%Y-%m")
+    store.add_spend(4.0, month="2020-01")
+    store.add_spend(1.5)
+    assert store.spent_this_month() == pytest.approx(1.5)
+    assert store.spent_usd() == pytest.approx(5.5)  # the lifetime ledger keeps everything
+    assert store.get_meta("spend_by_month")[this_month] == pytest.approx(1.5)

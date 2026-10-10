@@ -73,11 +73,18 @@ class Settings(BaseSettings):
     # --- News pipeline -------------------------------------------------------
     # The headline/article pipeline behind the news map. Separate from the
     # outlet registry: these rows describe what was published, not who exists.
-    news_window_days: int = Field(default=7, ge=1, le=90)
+    # Days of news the database keeps. Each update adds the newest days and,
+    # once the window is full, drops the oldest, so it rolls forward a day at
+    # a time. 31 covers a month end to end, e.g. Sep 30 to Oct 30.
+    news_window_days: int = Field(default=31, ge=1, le=90)
+    # Each update re-pulls this many of the most recent days, because Media
+    # Cloud adds stories a day or two late. Stories already stored are skipped.
+    news_refetch_days: int = Field(default=3, ge=1, le=14)
     news_geotag_model: str = "claude-opus-5-5"
     news_geotag_effort: Effort = Effort.MEDIUM
-    # A whole-window geotag is one batch. The ceiling is checked against the
-    # pre-run estimate, so an unexpectedly large window stops before spending.
+    # Spend cap per calendar month (UTC), across geotag and topic batches.
+    # Checked against each batch's worst case before it is sent, so a run
+    # stops before the cap rather than after it.
     news_geotag_cost_ceiling_usd: float = Field(default=60.0, gt=0)
     # Article fetching. One request per domain at a time, with a pause, because
     # these are small newsrooms' servers and we are a research crawler.

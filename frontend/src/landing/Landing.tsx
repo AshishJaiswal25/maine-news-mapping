@@ -1,7 +1,7 @@
 /**
- * The front page: what this is, what it found this week, and the ways in.
+ * The front page: what this is, what the current window holds, and the ways in.
  *
- * It sits over the app rather than replacing it, so the map and the week's data
+ * It sits over the app rather than replacing it, so the map and the window's data
  * load underneath while the page is read, and "Explore the map" opens instantly.
  * Every figure comes from the same summary and coverage the app already
  * fetched; nothing here is typed in by hand except the example story.
@@ -19,11 +19,11 @@ import "./landing.css";
 
 export type EntryTarget = "news" | "network" | "ask";
 
-/** Questions the Ask tab answers well from the week's stories. */
+/** Questions the Ask tab answers well from the window's stories. */
 export const EXAMPLE_QUESTIONS = [
-  "What was the news in Machias this week?",
-  "Which towns had no story this week?",
-  "Where did school news happen this week?",
+  "What was the news in Machias?",
+  "Which towns had no story?",
+  "Where did school news happen?",
   "What does the Bangor Daily News mostly cover?",
 ];
 
@@ -54,9 +54,11 @@ function colourFor(value: number, breaks: number[]): string {
 function DotMap({
   municipalities,
   coverage,
+  range,
 }: {
   municipalities: Municipality[];
   coverage: NewsCoverage | null;
+  range: string;
 }) {
   const [hover, setHover] = useState<{ name: string; value: number; x: number; y: number } | null>(
     null,
@@ -96,7 +98,7 @@ function DotMap({
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label="Every Maine town, plantation and township as a dot at its location, shaded by how many stories were mainly about it this week."
+        aria-label="Every Maine town, plantation and township as a dot at its location, shaded by how many stories were mainly about it."
         onMouseLeave={() => setHover(null)}
       >
         {dots.map((dot) => (
@@ -125,14 +127,14 @@ function DotMap({
           <strong>{hover.name}</strong>
           <span>
             {hover.value === 0
-              ? "no story this week"
+              ? "no story"
               : `${hover.value} ${hover.value === 1 ? "story" : "stories"}`}
           </span>
         </div>
       )}
       <figcaption>
         Each dot is one of Maine's {municipalities.length || 529} towns, plantations and townships,
-        shaded by the stories mainly about it this week.
+        shaded by the stories mainly about it, {range}.
       </figcaption>
     </figure>
   );
@@ -144,7 +146,7 @@ export function Landing({ summary, coverage, municipalities, onEnter }: Props) {
   const covered = coverage
     ? Object.values(coverage.town_values).filter((value) => value > 0).length
     : null;
-  const range = week ? `${formatDay(week.start)} to ${formatDay(week.end)}` : "this week";
+  const range = week ? `${formatDay(week.start)} to ${formatDay(week.end)}` : "the current window";
 
   const stats = [
     { value: summary?.counts.groups, label: "distinct stories" },
@@ -161,7 +163,7 @@ export function Landing({ summary, coverage, municipalities, onEnter }: Props) {
             <p className="landing-eyebrow">Maine News Ecosystem Map · {range}</p>
             <h1>Where Maine's local news lands, town by town</h1>
             <p className="landing-lede">
-              Every story Maine's newsrooms published in one week, read by Claude and placed on a
+              Every story Maine's newsrooms published from {range}, read by Claude and placed on a
               map of all {places} Maine towns, plantations and townships, with its topic. See which
               places get covered, which outlets cover them, and ask questions in plain English.
             </p>
@@ -185,7 +187,7 @@ export function Landing({ summary, coverage, municipalities, onEnter }: Props) {
               ))}
             </dl>
           </div>
-          <DotMap municipalities={municipalities} coverage={coverage} />
+          <DotMap municipalities={municipalities} coverage={coverage} range={range} />
         </header>
 
         <section className="landing-section">
@@ -194,8 +196,8 @@ export function Landing({ summary, coverage, municipalities, onEnter }: Props) {
             <article>
               <h3>News map</h3>
               <p>
-                How many stories each town and county got this week. Click a town for its stories,
-                with the line from each article that places it there.
+                How many stories each town and county got. Click a town for its stories, with the
+                line from each article that places it there.
               </p>
               <button type="button" onClick={() => onEnter("news")}>
                 Open the map
@@ -262,7 +264,7 @@ export function Landing({ summary, coverage, municipalities, onEnter }: Props) {
           <ol className="landing-steps">
             <li>
               <strong>Collect</strong>
-              <span>A week of stories from Media Cloud's Maine collection.</span>
+              <span>Stories from Media Cloud's Maine collection, {range}.</span>
             </li>
             <li>
               <strong>Read</strong>
