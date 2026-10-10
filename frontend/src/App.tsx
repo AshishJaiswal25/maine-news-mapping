@@ -38,6 +38,7 @@ import { MapPanel } from "./map/MapPanel";
 import { hasMapContent } from "./map/applySpec";
 import { NetworkView } from "./network/NetworkView";
 import { NewsPanel } from "./news/NewsPanel";
+import { type EntryTarget, Landing } from "./landing/Landing";
 
 type Mode = "news" | "ask";
 type Workspace = "map" | "network";
@@ -103,15 +104,64 @@ function newsNote(coverage: NewsCoverage): SurveyNote {
   };
 }
 
+/** The tab a `?tab=` value names, or null for the front page. */
+function tabFromUrl(): EntryTarget | null {
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  if (tab === "network" || tab === "ask") return tab;
+  return tab === null ? null : "news";
+}
+
+const URL_TAB: Record<EntryTarget, string> = { news: "map", network: "network", ask: "ask" };
+
 export default function App() {
-  const [mode, setMode] = useState<Mode>("news");
+  // A link with `?tab=` opens that tab directly; a bare link opens the front
+  // page, which sits over the app so the map loads while it is read.
+  const initialTab = tabFromUrl();
+  const [entered, setEntered] = useState(initialTab !== null);
+  const [mode, setMode] = useState<Mode>(initialTab === "ask" ? "ask" : "news");
   // The network replaces the whole layout rather than the map's contents, so
   // the map itself is never touched: it stays mounted, hidden, and comes back
   // exactly as it was left.
-  // `?tab=network` opens straight onto the network, so a view can be linked.
-  const startOnNetwork = new URLSearchParams(window.location.search).get("tab") === "network";
+  const startOnNetwork = initialTab === "network";
   const [workspace, setWorkspace] = useState<Workspace>(startOnNetwork ? "network" : "map");
   const [networkOpened, setNetworkOpened] = useState(startOnNetwork);
+
+  // A question chosen on the front page, placed in the Ask box for the reader
+  // to send. Keyed so choosing the same question twice still fills the box.
+  const [seed, setSeed] = useState<{ text: string; id: number } | null>(null);
+
+  function showTab(target: EntryTarget) {
+    if (target === "network") {
+      setWorkspace("network");
+      setNetworkOpened(true);
+    } else {
+      setMode(target);
+      setWorkspace("map");
+    }
+  }
+
+  function enter(target: EntryTarget, question?: string) {
+    showTab(target);
+    if (question) setSeed({ text: question, id: Date.now() });
+    setEntered(true);
+    window.history.pushState(null, "", `?tab=${URL_TAB[target]}`);
+  }
+
+  function leave() {
+    setEntered(false);
+    window.history.pushState(null, "", window.location.pathname);
+  }
+
+  // Back and forward move between the front page and the tabs.
+  useEffect(() => {
+    const onPop = () => {
+      const tab = tabFromUrl();
+      setEntered(tab !== null);
+      if (tab) showTab(tab);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   // Ask mode.
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -199,23 +249,29 @@ export default function App() {
           aria-selected={active === tab.id}
           className={active === tab.id ? "is-active" : ""}
           onClick={() => {
-            if (tab.id === "network") {
-              setWorkspace("network");
-              setNetworkOpened(true);
-            } else {
-              setMode(tab.id);
-              setWorkspace("map");
-            }
+            showTab(tab.id);
+            window.history.replaceState(null, "", `?tab=${URL_TAB[tab.id]}`);
           }}
         >
           {tab.label}
         </button>
       ))}
+      <button type="button" className="mode-tabs-about" onClick={leave}>
+        About
+      </button>
     </div>
   );
 
   return (
     <>
+      {!entered && (
+        <Landing
+          summary={summary}
+          coverage={coverage}
+          municipalities={municipalities}
+          onEnter={enter}
+        />
+      )}
       <div className="app" style={{ display: workspace === "map" ? undefined : "none" }}>
         <div className="side">
           {tabs}
@@ -242,6 +298,7 @@ export default function App() {
               onAnswer={handleAnswer}
               activeMapTurnId={activeTurn?.id ?? null}
               onRestoreMap={setActiveTurn}
+              seed={seed}
             />
           )}
         </div>

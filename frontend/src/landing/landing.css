@@ -1,0 +1,422 @@
+/* The front page. Uses the app's own tokens (index.css) so it reads as the same
+   product, with one deeper ink for headings and the map's blue as the accent. */
+
+.landing {
+  --landing-ink: #0d2236;
+  --landing-blue: #256abf;
+  --landing-blue-soft: #eaf2fc;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow-y: auto;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.landing-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-inline: 24px;
+  padding-block: 40px 56px;
+  display: grid;
+  gap: 56px;
+}
+
+.landing h1,
+.landing h2,
+.landing h3 {
+  color: var(--landing-ink);
+  text-wrap: balance;
+  margin: 0;
+}
+
+/* --- Hero ----------------------------------------------------------------- */
+
+.landing-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 40px;
+  align-items: center;
+}
+
+.landing-copy {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.landing-eyebrow {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--landing-blue);
+}
+
+.landing h1 {
+  font-size: clamp(34px, 4.6vw, 52px);
+  line-height: 1.06;
+  letter-spacing: -0.025em;
+  font-weight: 750;
+  max-width: 15ch;
+}
+
+.landing-lede {
+  margin: 0;
+  max-width: 58ch;
+  font-size: 18px;
+  line-height: 1.55;
+  color: #3d4451;
+}
+
+.landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.landing button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.landing-primary,
+.landing-secondary {
+  padding: 12px 20px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+  transition:
+    background 0.15s ease,
+    transform 0.15s ease;
+}
+.landing-primary {
+  border: 1px solid var(--landing-blue);
+  background: var(--landing-blue);
+  color: #ffffff;
+}
+.landing-primary:hover {
+  background: #184f95;
+}
+.landing-secondary {
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--landing-ink);
+}
+.landing-secondary:hover {
+  border-color: var(--landing-blue);
+}
+.landing-link {
+  border: none;
+  background: none;
+  padding: 6px 2px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--landing-blue);
+}
+.landing-link:hover {
+  text-decoration: underline;
+}
+.landing button:focus-visible {
+  outline: 2px solid var(--landing-blue);
+  outline-offset: 3px;
+}
+
+.landing-stats {
+  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--border);
+}
+.landing-stats > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 14px 14px 0 0;
+}
+.landing-stats > div + div {
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+}
+.landing-stats dd {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--landing-ink);
+  font-variant-numeric: tabular-nums;
+}
+.landing-stats dt {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* --- Dot map -------------------------------------------------------------- */
+
+.landing-dots {
+  position: relative;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  min-width: 0;
+}
+.landing-dots svg {
+  display: block;
+  width: 100%;
+  max-width: 380px;
+  height: auto;
+}
+.landing-dot-label {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--landing-ink);
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-width: 3px;
+  pointer-events: none;
+}
+.landing-dot-tip {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 10px));
+  display: grid;
+  gap: 1px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--landing-ink);
+  color: #ffffff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.landing-dot-tip span {
+  color: #c9d7e8;
+}
+.landing-dots figcaption {
+  max-width: 34ch;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* --- Sections ------------------------------------------------------------- */
+
+.landing-section {
+  display: grid;
+  gap: 20px;
+}
+.landing h2 {
+  font-size: 24px;
+  letter-spacing: -0.015em;
+}
+.landing h3 {
+  font-size: 17px;
+}
+
+.landing-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.landing-cards article {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.landing-cards p {
+  margin: 0;
+  flex: 1;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: #3d4451;
+}
+.landing-cards button {
+  align-self: flex-start;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--landing-blue);
+}
+.landing-cards button:hover {
+  border-color: var(--landing-blue);
+}
+
+.landing-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.landing-questions button {
+  padding: 10px 16px;
+  border: 1px solid #cfe0f5;
+  border-radius: 999px;
+  background: var(--landing-blue-soft);
+  color: var(--landing-ink);
+  font-size: 14.5px;
+}
+.landing-questions button:hover {
+  border-color: var(--landing-blue);
+  background: #ffffff;
+}
+
+.landing-example {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.landing-example > div {
+  padding: 18px 20px;
+  min-width: 0;
+}
+.landing-example-meta {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.landing-example-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--landing-ink);
+}
+.landing-example dl {
+  margin: 0;
+  padding: 18px 20px;
+  display: grid;
+  gap: 10px;
+  background: var(--landing-blue-soft);
+  border-left: 1px solid var(--border);
+}
+.landing-example dl > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 12px;
+  font-size: 14px;
+}
+.landing-example dt {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding-top: 2px;
+}
+.landing-example dd {
+  margin: 0;
+  color: var(--landing-ink);
+}
+
+.landing-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0;
+  margin-top: 18px;
+  counter-reset: step;
+}
+.landing-steps li {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 14px 14px 0 0;
+  border-top: 2px solid var(--landing-blue);
+  counter-increment: step;
+}
+.landing-steps li::before {
+  content: counter(step);
+  position: absolute;
+  top: -12px;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--landing-blue);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.landing-steps strong {
+  margin-top: 6px;
+  font-size: 15px;
+  color: var(--landing-ink);
+}
+.landing-steps span {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #3d4451;
+}
+
+.landing-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+.landing-footer p {
+  margin: 0;
+  max-width: 70ch;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* --- Small screens --------------------------------------------------------- */
+
+@media (max-width: 860px) {
+  .landing-inner {
+    padding-inline: 16px;
+    gap: 44px;
+  }
+  .landing-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .landing-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .landing-stats > div:nth-child(3) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .landing-cards,
+  .landing-example {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .landing-example dl {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .landing-steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-primary,
+  .landing-secondary {
+    transition: none;
+  }
+}

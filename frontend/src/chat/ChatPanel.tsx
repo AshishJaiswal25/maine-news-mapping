@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { ApiError, ask } from "../api/client";
 import type { Answer } from "../api/types";
+import { EXAMPLE_QUESTIONS } from "../landing/Landing";
 import { Message, type Turn } from "./Message";
 
 const HISTORY_LIMIT = 20;
@@ -36,10 +37,27 @@ interface Props {
   onAnswer: (turn: Turn) => void;
   activeMapTurnId: string | null;
   onRestoreMap: (turn: Turn) => void;
+  /** A question to place in the box, from the front page. Never sent on its own. */
+  seed?: { text: string; id: number } | null;
 }
 
-export function ChatPanel({ turns, onTurns, onAnswer, activeMapTurnId, onRestoreMap }: Props) {
+export function ChatPanel({
+  turns,
+  onTurns,
+  onAnswer,
+  activeMapTurnId,
+  onRestoreMap,
+  seed,
+}: Props) {
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Filled, not sent: each question costs money, so the reader presses Ask.
+  useEffect(() => {
+    if (!seed) return;
+    setDraft(seed.text);
+    inputRef.current?.focus();
+  }, [seed]);
   const [busy, setBusy] = useState(false);
   const [workingIndex, setWorkingIndex] = useState(0);
   const turnsRef = useRef<HTMLDivElement>(null);
@@ -144,6 +162,24 @@ export function ChatPanel({ turns, onTurns, onAnswer, activeMapTurnId, onRestore
           />
         ))}
 
+        {turns.length === 0 && !busy && (
+          <div className="chat-examples">
+            <p>Try one of these, or ask your own:</p>
+            {EXAMPLE_QUESTIONS.map((question) => (
+              <button
+                key={question}
+                type="button"
+                onClick={() => {
+                  setDraft(question);
+                  inputRef.current?.focus();
+                }}
+              >
+                {question}
+              </button>
+            ))}
+          </div>
+        )}
+
         {busy && (
           <div className="turn turn-assistant">
             <div className="bubble bubble-thinking">
@@ -166,6 +202,7 @@ export function ChatPanel({ turns, onTurns, onAnswer, activeMapTurnId, onRestore
         }}
       >
         <textarea
+          ref={inputRef}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
