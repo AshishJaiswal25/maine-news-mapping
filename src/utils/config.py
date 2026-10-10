@@ -163,6 +163,26 @@ class Settings(BaseSettings):
     # --- Additional MCP servers the agent may consume ------------------------
     mcp_servers: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
+    @field_validator(
+        "anthropic_api_key",
+        "mediacloud_api_key",
+        "census_api_key",
+        "arcgis_api_key",
+        "arcgis_client_secret",
+        mode="before",
+    )
+    @classmethod
+    def _trim_credential(cls, value: Any) -> Any:
+        """Drop whitespace and wrapping quotes pasted along with a key.
+
+        A key pasted into a hosting dashboard often carries a trailing space or
+        newline. Sent as a header, that is illegal, and the SDK reports it as a
+        bare "Connection error" that points everywhere but the key.
+        """
+        if isinstance(value, str):
+            return value.strip().strip('"').strip("'").strip()
+        return value
+
     @field_validator("mcp_servers", mode="before")
     @classmethod
     def _parse_mcp_servers(cls, value: Any) -> Any:

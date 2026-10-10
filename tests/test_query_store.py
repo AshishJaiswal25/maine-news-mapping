@@ -251,3 +251,11 @@ class TestEscapeDecoding:
         answer = _ModelAnswer(text="a.\\n\\nb \\u2014 c", unanswerable_reason="x \\u2014 y")
         assert answer.text == "a.\n\nb — c"
         assert answer.unanswerable_reason == "x — y"
+
+
+def test_pasted_credentials_lose_surrounding_whitespace_and_quotes() -> None:
+    from src.utils.config import Settings
+
+    settings = Settings(ANTHROPIC_API_KEY=' "sk-ant-test" \n', mediacloud_api_key="mc-key ")
+    assert settings.anthropic_api_key == "sk-ant-test"
+    assert settings.mediacloud_api_key == "mc-key"

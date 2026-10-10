@@ -105,6 +105,15 @@ async def ask(request: AskRequest, http: Request) -> Answer:
     except Exception as exc:
         guard.record(_spent(agent))
         log.exception("api.ask_failed", question=request.question[:120])
+        if type(exc).__name__ == "APIConnectionError":
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "The question could not be answered: Claude's API could not be "
+                    "reached. If this is a new deploy, check that ANTHROPIC_API_KEY "
+                    "is set to the key alone, with nothing before or after it."
+                ),
+            ) from exc
         raise HTTPException(
             status_code=502, detail=f"The question could not be answered: {exc}"
         ) from exc
