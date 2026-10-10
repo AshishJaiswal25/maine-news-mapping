@@ -78,9 +78,6 @@ class Settings(BaseSettings):
     # once the window is full, drops the oldest, so it rolls forward a day at
     # a time. 31 covers a month end to end, e.g. Sep 30 to Oct 30.
     news_window_days: int = Field(default=31, ge=1, le=90)
-    # Each update re-pulls this many of the most recent days, because Media
-    # Cloud adds stories a day or two late. Stories already stored are skipped.
-    news_refetch_days: int = Field(default=3, ge=1, le=14)
     # Tagging each story with places and topics: a narrow, high-volume task.
     news_geotag_model: str = "claude-sonnet-5-5"
     news_geotag_effort: Effort = Effort.MEDIUM

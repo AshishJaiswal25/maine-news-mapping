@@ -575,9 +575,14 @@ def news_ingest(
     typer.echo("Listing stories (Media Cloud allows ~2 requests/minute; pages are 1000)...")
     summary = pipeline.ingest(_news_store(), days=days, full=full)
     window = summary["window"]
+    fetched = summary["fetched"]
+    got = (
+        f"Fetched {fetched[0]} to {fetched[1]}: {summary['added']} new stories"
+        if fetched
+        else f"Nothing new: complete days are fetched through {window['fetched_through']}"
+    )
     typer.secho(
-        f"Window {window['start']} to {window['end']} ({window['days']} days). Fetched from "
-        f"{window['fetched_from']}: {summary['kept']} stories, {summary['added']} new; "
+        f"Window {window['start']} to {window['end']} ({window['days']} days). {got}; "
         f"{summary['pruned']} older than the window removed.",
         bold=True,
     )

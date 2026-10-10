@@ -194,6 +194,12 @@ class NewsStore:
             row = conn.execute("SELECT MIN(substr(published_at, 1, 10)) FROM stories").fetchone()
         return row[0] if row and row[0] else None
 
+    def latest_published(self) -> str | None:
+        """The newest publication date stored, as an ISO date."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(substr(published_at, 1, 10)) FROM stories").fetchone()
+        return row[0] if row and row[0] else None
+
     def stories(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM stories ORDER BY published_at, id").fetchall()

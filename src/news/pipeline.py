@@ -32,21 +32,22 @@ def window_for(days: int, end: dt.date | None = None) -> tuple[dt.date, dt.date]
 def plan_fetch(
     today: dt.date,
     days: int,
-    previous_end: dt.date | None,
-    refetch_days: int,
-) -> tuple[dt.date, dt.date]:
-    """(keep_from, fetch_from) for one update of a rolling window.
+    fetched_through: dt.date | None,
+) -> tuple[dt.date, dt.date, dt.date]:
+    """(keep_from, fetch_from, fetch_to) for one daily update.
 
-    ``keep_from`` is the oldest date the window keeps; anything earlier is
-    pruned. ``fetch_from`` is where this run starts asking Media Cloud: a few
-    days before the last run's end, to catch stories it indexed late, but never
-    earlier than the window. With no previous run, the whole window is fetched.
+    Only complete days are fetched, up to yesterday: today is still being
+    published. Each day is fetched once, after it has ended, so a run on Oct 9
+    fetches Oct 8 whatever time it runs. A missed run is made up by the next
+    one, which fetches every complete day after ``fetched_through``.
+    ``keep_from`` is the oldest day the window keeps. ``fetch_from`` later than
+    ``fetch_to`` means there is nothing new to fetch.
     """
-    keep_from = today - dt.timedelta(days=days - 1)
-    if previous_end is None:
-        return keep_from, keep_from
-    resume = previous_end - dt.timedelta(days=refetch_days - 1)
-    return keep_from, max(keep_from, min(resume, today))
+    yesterday = today - dt.timedelta(days=1)
+    keep_from = yesterday - dt.timedelta(days=days - 1)
+    if fetched_through is None:
+        return keep_from, keep_from, yesterday
+    return keep_from, max(keep_from, fetched_through + dt.timedelta(days=1)), yesterday
 
 
 def _published(value: Any) -> str:
@@ -77,24 +78,31 @@ def story_row(story: dict[str, Any]) -> dict[str, Any] | None:
 def ingest(store: NewsStore, *, days: int | None = None, full: bool = False) -> dict[str, Any]:
     """Add the newest Maine stories from Media Cloud to a rolling window.
 
-    Only the days since the last run (plus a few, for late arrivals) are
-    fetched; ``full`` re-fetches the whole window. Stories published before
+    Only complete days not fetched before are asked for (see
+    :func:`plan_fetch`); ``full`` re-fetches the whole window. Stories published before
     the window are pruned with their downstream rows, so the window never
     exceeds ``days``. Stories already stored are left alone, which is what
     keeps a re-run from re-fetching their text or paying to re-tag them.
     """
     days = days or settings.news_window_days
-    end = dt.date.today()
     previous = store.get_meta("window")
-    resumable = previous and not full and store.earliest_published() is not None
-    previous_end = dt.date.fromisoformat(previous["end"]) if resumable else None
-    keep_from, start = plan_fetch(end, days, previous_end, settings.news_refetch_days)
+    fetched_through: dt.date | None = None
+    if previous and not full and store.earliest_published() is not None:
+        fetched_through = dt.date.fromisoformat(previous.get("fetched_through") or previous["end"])
+        # Runs before complete-day fetching ended on the day they ran, part-way
+        # through it; that day counts as fetched only up to the day before.
+        ingested = store.get_meta("ingested_at")
+        if "fetched_through" not in previous and ingested:
+            ran_on = dt.date.fromisoformat(ingested[:10])
+            fetched_through = min(fetched_through, ran_on - dt.timedelta(days=1))
+    keep_from, start, end = plan_fetch(dt.date.today(), days, fetched_through)
+    has_new_days = start <= end
 
     rows: list[dict[str, Any]] = []
     skipped_non_maine: dict[str, int] = {}
     texts: list[dict[str, Any]] = []
     seen = 0
-    for story in mediacloud.iter_window(start, end):
+    for story in mediacloud.iter_window(start, end) if has_new_days else ():
         seen += 1
         row = story_row(story)
         if row is None:
@@ -124,14 +132,16 @@ def ingest(store: NewsStore, *, days: int | None = None, full: bool = False) -> 
         store.save_text(text_row)
 
     # The window is what the database now holds: from its oldest kept story
-    # (never before keep_from) to today. It grows until it spans ``days``.
-    oldest = store.earliest_published()
-    first = max(keep_from, dt.date.fromisoformat(oldest)) if oldest else start
+    # (never before keep_from) to its newest. It grows until it spans ``days``.
+    oldest, newest = store.earliest_published(), store.latest_published()
+    first = max(keep_from, dt.date.fromisoformat(oldest)) if oldest else keep_from
+    last = max(end, dt.date.fromisoformat(newest)) if newest else end
+    through = end if has_new_days else (fetched_through or end)
     window = {
         "start": first.isoformat(),
-        "end": end.isoformat(),
-        "days": (end - first).days + 1,
-        "fetched_from": start.isoformat(),
+        "end": last.isoformat(),
+        "days": (last - first).days + 1,
+        "fetched_through": through.isoformat(),
     }
     store.set_meta("window", window)
     store.set_meta("ingested_at", now_iso())
@@ -141,6 +151,7 @@ def ingest(store: NewsStore, *, days: int | None = None, full: bool = False) -> 
         "kept": len(rows),
         "added": added,
         "pruned": pruned,
+        "fetched": [start.isoformat(), end.isoformat()] if has_new_days else None,
         "skipped_non_maine": skipped_non_maine,
         "text_from_mediacloud": len(texts),
     }

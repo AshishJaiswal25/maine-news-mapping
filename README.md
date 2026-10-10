@@ -215,7 +215,7 @@ The **Network** tab filters the outlet-to-place graph, the flow view and the tab
 
 ### Updating every day
 
-`scripts/daily-update.sh` runs `news update --yes` and pushes the refreshed snapshot to `main`, so Render redeploys with the new days. Only new stories are fetched and tagged: about 265 a day, roughly $1. Each run re-fetches the last three days (`MNEM_NEWS_REFETCH_DAYS`) to catch stories Media Cloud indexes late. Tagging stops before `MNEM_NEWS_GEOTAG_COST_CEILING_USD`, which is a cap per calendar month.
+`scripts/daily-update.sh` runs `news update --yes` and pushes the refreshed snapshot to `main`, so Render redeploys with the new days. Only new stories are fetched and tagged: about 265 a day, roughly $1. Each run fetches only complete days it has not fetched before, up to yesterday, so a run on Oct 9 adds Oct 8 whatever time it runs, and a missed run is made up by the next. Stories Media Cloud indexes more than a day late (about 1% in testing) are not picked up. Tagging stops before `MNEM_NEWS_GEOTAG_COST_CEILING_USD`, which is a cap per calendar month.
 
 ### Deploying
 

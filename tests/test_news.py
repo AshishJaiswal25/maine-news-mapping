@@ -804,18 +804,22 @@ def test_ask_answer_from_news_carries_the_window_caveat(news_fetch: Any) -> None
 # --- rolling window ------------------------------------------------------------------
 
 
-def test_plan_fetch_resumes_near_the_last_run_and_stays_in_the_window() -> None:
+def test_plan_fetch_takes_complete_days_once() -> None:
     import datetime as dt
 
     from src.news.pipeline import plan_fetch
 
     d = dt.date
-    # No previous run: fetch the whole window.
-    assert plan_fetch(d(2026, 10, 10), 31, None, 3) == (d(2026, 9, 10), d(2026, 9, 10))
-    # Resume three days before the last run ended, to catch late arrivals.
-    assert plan_fetch(d(2026, 10, 10), 31, d(2026, 10, 6), 3) == (d(2026, 9, 10), d(2026, 10, 4))
+    # No previous run: the whole window, ending yesterday.
+    assert plan_fetch(d(2026, 10, 10), 31, None) == (d(2026, 9, 9), d(2026, 9, 9), d(2026, 10, 9))
+    # Oct 1 to 7 stored, run on Oct 8: Oct 8 is not over yet, so nothing to fetch.
+    assert plan_fetch(d(2026, 10, 8), 31, d(2026, 10, 7))[1:] == (d(2026, 10, 8), d(2026, 10, 7))
+    # Run on Oct 9: just Oct 8.
+    assert plan_fetch(d(2026, 10, 9), 31, d(2026, 10, 7))[1:] == (d(2026, 10, 8), d(2026, 10, 8))
+    # Two missed runs are made up together.
+    assert plan_fetch(d(2026, 10, 12), 31, d(2026, 10, 9))[1:] == (d(2026, 10, 10), d(2026, 10, 11))
     # After a long gap, never reach back past the window.
-    assert plan_fetch(d(2026, 12, 1), 31, d(2026, 10, 6), 3) == (d(2026, 11, 1), d(2026, 11, 1))
+    assert plan_fetch(d(2026, 12, 2), 31, d(2026, 10, 6))[1] == d(2026, 11, 1)
 
 
 def test_window_grows_from_the_first_story_then_rolls(
@@ -863,23 +867,57 @@ def test_window_grows_from_the_first_story_then_rolls(
         return pipeline.ingest(store, days=31)
 
     d = real_dt.date
-    first = run(d(2026, 10, 6))  # an empty database fetches the whole window
-    assert asked[-1] == (d(2026, 9, 6), d(2026, 10, 6))
+    run(d(2026, 10, 1))  # an empty database fetches the whole window, to yesterday
+    assert asked[-1] == (d(2026, 8, 31), d(2026, 9, 30))
     store.prune_before("2026-09-30")  # as though collection had started on Sep 30
-    store.set_meta("window", {"start": "2026-09-30", "end": "2026-10-06", "days": 7})
 
-    grown = run(d(2026, 10, 10))
-    assert asked[-1] == (d(2026, 10, 4), d(2026, 10, 10))  # only the newest days
-    assert grown["window"]["start"] == "2026-09-30" and grown["window"]["days"] == 11
-    assert grown["added"] == 4 and grown["pruned"] == 0
+    grown = run(d(2026, 10, 9))  # the Oct 9 run adds Oct 1 to 8, complete days only
+    assert asked[-1] == (d(2026, 10, 1), d(2026, 10, 8))
+    assert grown["window"]["start"] == "2026-09-30" and grown["window"]["end"] == "2026-10-08"
+    assert grown["added"] == 8 and grown["pruned"] == 0
 
-    full = run(d(2026, 10, 30))
-    assert full["window"]["start"] == "2026-09-30" and full["window"]["days"] == 31
+    calls = len(asked)
+    again = run(d(2026, 10, 9))  # a second run the same day finds nothing new
+    assert len(asked) == calls and again["fetched"] is None and again["added"] == 0
 
-    rolled = run(d(2026, 11, 2))
-    assert rolled["window"]["start"] == "2026-10-03" and rolled["window"]["days"] == 31
-    assert rolled["pruned"] == 3  # Sep 30, Oct 1 and Oct 2 dropped off
-    assert first["window"]["days"] == 31
+    full = run(d(2026, 10, 31))  # Sep 30 to Oct 30: the window is full
+    assert full["window"]["start"] == "2026-09-30" and full["window"]["end"] == "2026-10-30"
+    assert full["window"]["days"] == 31
+
+    rolled = run(d(2026, 11, 2))  # Oct 31 and Nov 1 added, Sep 30 and Oct 1 dropped
+    assert asked[-1] == (d(2026, 10, 31), d(2026, 11, 1))
+    assert rolled["window"]["start"] == "2026-10-02" and rolled["window"]["days"] == 31
+    assert rolled["pruned"] == 2
+
+
+def test_a_part_day_from_an_older_run_is_fetched_again(
+    store: NewsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime as real_dt
+    from types import SimpleNamespace
+
+    from src.news import pipeline
+
+    store.upsert_stories([story("1", "Bangor council meets", published="2026-10-10")])
+    store.set_meta("window", {"start": "2026-10-10", "end": "2026-10-10", "days": 1})
+    store.set_meta("ingested_at", "2026-10-10T22:13:00+00:00")  # ran during Oct 10
+
+    class Today(real_dt.date):
+        @classmethod
+        def today(cls) -> real_dt.date:  # type: ignore[override]
+            return real_dt.date(2026, 10, 11)
+
+    monkeypatch.setattr(
+        pipeline,
+        "dt",
+        SimpleNamespace(date=Today, datetime=real_dt.datetime, timedelta=real_dt.timedelta),
+    )
+    asked: list[tuple[real_dt.date, real_dt.date]] = []
+    monkeypatch.setattr(
+        pipeline.mediacloud, "iter_window", lambda start, end: asked.append((start, end)) or []
+    )
+    pipeline.ingest(store, days=31)
+    assert asked == [(real_dt.date(2026, 10, 10), real_dt.date(2026, 10, 10))]
 
 
 def test_spend_cap_counts_only_this_month(store: NewsStore) -> None:
