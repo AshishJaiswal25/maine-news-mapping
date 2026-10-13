@@ -19,7 +19,7 @@ is treated as finished yields a silently truncated answer with no error.
 Collection is a two-phase operation:
 
     gather()   let the model search and read freely, tools bound
-    extract()  one final call with no tools and a JSON schema
+    extract()  one final call that may not use tools, with a JSON schema
 
 Splitting them is deliberate. Structured output constrains the response format,
 which fights against a model that still wants to make tool calls; asking for
@@ -148,38 +148,40 @@ async def extract[SchemaT: BaseModel](
     history: list[BaseMessage],
     instruction: str,
     tracker: UsageTracker,
+    tools: list[Any] | None = None,
 ) -> SchemaT:
     """Turn a research history into one validated structured object.
 
-    Uses ``method="json_schema"`` so the constraint rides on the API's
-    ``output_config.format`` rather than on a synthetic tool call. Tool-call
-    based structured output would collide with the server tools bound during
-    ``gather``.
+    The constraint rides on the API's ``output_config.format`` rather than on
+    a synthetic tool call, which would collide with the server tools bound
+    during ``gather``.
 
-    ``include_raw=True`` is required, not cosmetic: without the raw message
-    there is no ``usage_metadata`` and this call's tokens go unbilled in our
-    accounting, which is how a run quietly overshoots its ceiling.
+    ``tools`` must be the list ``gather`` ran with. The thinking blocks in the
+    history are bound to the system prompt and tool set that produced them, and
+    newer models reject a replay whose tool set changed ("bound to a different
+    conversation"). So the same tools are sent again with ``tool_choice`` set
+    to none: the model cannot call them, and the conversation stays the one it
+    reasoned in. ``tool_choice`` and ``output_config`` sit outside that binding.
+
+    The raw message is kept so this call's tokens are billed in our
+    accounting; dropping it is how a run quietly overshoots its ceiling.
     """
+    from langchain_anthropic.chat_models import _convert_to_anthropic_output_config_format
+    from pydantic import ValidationError
+
     tracker.check_budget()
 
-    structured = model.with_structured_output(schema, method="json_schema", include_raw=True)
-    messages = [*history, HumanMessage(content=instruction)]
+    llm: Any = model.bind_tools(tools, tool_choice={"type": "none"}) if tools else model
+    llm = llm.bind(output_config={"format": _convert_to_anthropic_output_config_format(schema)})
+    raw = await llm.ainvoke([*history, HumanMessage(content=instruction)])
+    if not isinstance(raw, AIMessage):  # pragma: no cover - defensive
+        raise ToolLoopError(f"expected AIMessage from extraction, got {type(raw).__name__}")
+    tracker.record(raw)
 
-    result = await structured.ainvoke(messages)
-
-    raw = result.get("raw") if isinstance(result, dict) else None
-    if isinstance(raw, AIMessage):
-        tracker.record(raw)
-
-    if isinstance(result, dict):
-        if result.get("parsing_error"):
-            raise ToolLoopError(f"structured output failed validation: {result['parsing_error']}")
-        parsed = result.get("parsed")
-    else:  # pragma: no cover - include_raw=True always yields a dict
-        parsed = result
-
-    if not isinstance(parsed, schema):
-        raise ToolLoopError(
-            f"expected {schema.__name__} from extraction, got {type(parsed).__name__}"
-        )
-    return parsed
+    if raw.response_metadata.get("stop_reason") == "refusal":
+        details = raw.response_metadata.get("stop_details") or {}
+        raise ToolLoopError(f"model declined the request (category={details.get('category')})")
+    try:
+        return schema.model_validate_json(raw.text)
+    except ValidationError as exc:
+        raise ToolLoopError(f"structured output failed validation: {exc}") from exc

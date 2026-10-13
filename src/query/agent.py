@@ -637,6 +637,7 @@ class QueryAgent:
             history=message_history,
             instruction=EXTRACT_INSTRUCTION,
             tracker=self.tracker,
+            tools=list(tools),
         )
 
         # Rows come from recorded execution, re-fetched from the tool messages'

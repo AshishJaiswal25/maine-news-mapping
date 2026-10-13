@@ -116,6 +116,7 @@ def build_nodes(ctx: NodeContext) -> dict[str, Any]:
                 history=history,
                 instruction=EXTRACT_DISCOVERY,
                 tracker=ctx.tracker,
+                tools=bundle.all_tools,
             )
         except BudgetExceededError as exc:
             log.warning("discover.budget_exceeded", sweep=sweep, spent=exc.spent)
@@ -191,6 +192,7 @@ def build_nodes(ctx: NodeContext) -> dict[str, Any]:
                 history=history,
                 instruction=EXTRACT_ENRICHMENT,
                 tracker=ctx.tracker,
+                tools=bundle.all_tools,
             )
         except BudgetExceededError:
             log.warning("enrich.budget_exceeded", candidate=candidate.name)
