@@ -26,6 +26,7 @@ import type { County, MapSpec, Municipality, SelectedPlace, SurveyNote } from ".
 import { countyRendererFor, rendererFor } from "./applySpec";
 import { type BasemapOption, basemapById } from "./basemaps";
 import { DEFAULT_LAYER_STATE, type LayerState, LayersPanel } from "./LayersPanel";
+import { displayNames } from "./names";
 import { COLOURS, legendFor, symbolFor } from "./stateColouring";
 
 // The SDK loads icons and styles from here. Left unset, widgets render
@@ -70,6 +71,8 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
   const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYER_STATE);
   const [countiesAvailable, setCountiesAvailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The place under the pointer, named the way the panel names it.
+  const [hover, setHover] = useState<{ name: string; x: number; y: number } | null>(null);
   // Read inside the view's click handler, which is registered once.
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
@@ -97,6 +100,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
         if (cancelled) return;
 
         const byGeoid = new Map(muniResponse.municipalities.map((m) => [m.geoid, m]));
+        const townNames = displayNames(muniResponse.municipalities);
         const merged = {
           ...boundaries,
           features: boundaries.features.map(
@@ -107,7 +111,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
                 properties: {
                   OBJECTID: index + 1,
                   geoid: feature.properties.geoid,
-                  name: municipality?.full_name ?? feature.properties.geoid,
+                  name: townNames[feature.properties.geoid] ?? feature.properties.geoid,
                   muni_type: municipality?.muni_type ?? "other",
                 },
               };
@@ -131,7 +135,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
               properties: {
                 OBJECTID: index + 1,
                 geoid: feature.properties.geoid,
-                name: countyByGeoid.get(feature.properties.geoid)?.full_name ?? "County",
+                name: countyByGeoid.get(feature.properties.geoid)?.name ?? "County",
                 muni_type: "county",
               },
             }),
@@ -256,8 +260,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
             const level = target === layer ? "town" : "county";
             // The name comes from the attribute rows loaded with the map, so
             // a click always shows "Brewer city", never a bare GEOID.
-            const known =
-              level === "town" ? byGeoid.get(geoid)?.full_name : countyByGeoid.get(geoid)?.full_name;
+            const known = level === "town" ? townNames[geoid] : countyByGeoid.get(geoid)?.name;
             onSelectRef.current({
               geoid,
               name: known ?? (attributes.name ? String(attributes.name) : geoid),
@@ -265,6 +268,38 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
             });
           }
         });
+
+        // Hovering names the place under the pointer: a town in the town view,
+        // a county in the county view. One hit test in flight at a time, so a
+        // fast-moving mouse does not queue hundreds of them.
+        let hovering = false;
+        view.on("pointer-move", (event) => {
+          if (hovering || !view) return;
+          const target = layer.visible ? layer : countyLayer;
+          if (!target) return;
+          hovering = true;
+          const { x, y } = event;
+          view
+            .hitTest(event, { include: [target] })
+            .then((hit) => {
+              const graphic = hit.results.find((result) => result.type === "graphic");
+              const attributes =
+                graphic && "graphic" in graphic ? graphic.graphic.attributes : null;
+              const geoid = attributes?.geoid ? String(attributes.geoid) : null;
+              const name = geoid
+                ? target === layer
+                  ? townNames[geoid]
+                  : countyByGeoid.get(geoid)?.name
+                : undefined;
+              setHover(name ? { name, x, y } : null);
+              if (containerRef.current) containerRef.current.style.cursor = name ? "pointer" : "";
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              hovering = false;
+            });
+        });
+        view.on("pointer-leave", () => setHover(null));
 
         setMunicipalities(muniResponse.municipalities);
         onMunicipalitiesLoaded?.(muniResponse.municipalities);
@@ -337,6 +372,12 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
   return (
     <div className="map-panel">
       <div ref={containerRef} className="map-view" />
+
+      {hover && (
+        <div className="map-hover" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+          {hover.name}
+        </div>
+      )}
 
       {error && (
         <div className="map-overlay map-error">

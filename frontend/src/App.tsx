@@ -197,7 +197,7 @@ export default function App() {
       .catch((exc) => setNewsError(exc instanceof ApiError ? exc.message : String(exc)));
     fetchCounties()
       .then(({ counties }) =>
-        setCountyNames(Object.fromEntries(counties.map((c) => [c.geoid, c.full_name]))),
+        setCountyNames(Object.fromEntries(counties.map((c) => [c.geoid, c.name]))),
       )
       .catch(() => undefined);
     // Loaded here rather than taken from the map, so the panel can name places

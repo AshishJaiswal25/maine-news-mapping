@@ -30,6 +30,7 @@ import type {
   SelectedPlace,
 } from "../api/types";
 import { DESERT_COLOURS } from "../map/deserts";
+import { displayNames } from "../map/names";
 
 interface Props {
   view: NewsMapView;
@@ -105,7 +106,7 @@ export function NewsPanel({
   }, [selected, storiesView, includeMentioned]);
 
   const names = useMemo(
-    () => Object.fromEntries(municipalities.map((m) => [m.geoid, m.full_name])),
+    () => displayNames(municipalities),
     [municipalities],
   );
 
@@ -376,7 +377,7 @@ function DesertSummary({
         place's local government or schools in the window, about one a month.
         {deserts.blind_counties.length > 0 &&
           ` Can't tell: no outlet based in ${deserts.blind_counties
-            .map((geoid) => countyNames[geoid] ?? geoid)
+            .map((geoid) => `${countyNames[geoid] ?? geoid} County`)
             .join(", ")} is in Media Cloud's index, and neither are some towns' own papers.`}
       </p>
       <p className="hint">{deserts.caveat}</p>

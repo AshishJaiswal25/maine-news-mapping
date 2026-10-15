@@ -731,7 +731,7 @@ def news_fetch(
 
 def test_ask_ranking_draws_the_measured_counts(news_fetch: Any, store: NewsStore) -> None:
     rows, note, spec = news_fetch.news_place_ranking(store, order="most")
-    assert {r["place"] for r in rows} == {"Bangor city", "Brewer city"}
+    assert {r["place"] for r in rows} == {"Bangor", "Brewer"}
     assert rows[0]["main_topics"] == "Transport 1"
     assert "Sep 30 and Oct 6, 2026" in note
     # The map is every town, zeros included, drawn as measured quiet zeros.
@@ -745,7 +745,7 @@ def test_ask_towns_without_a_story_are_not_called_deserts(
     news_fetch: Any, store: NewsStore
 ) -> None:
     rows, note, _ = news_fetch.news_place_ranking(store, order="none", county="Washington")
-    assert [r["place"] for r in rows] == ["Machias town"]
+    assert [r["place"] for r in rows] == ["Machias"]
     assert "not a list of news deserts" in note
     # "Washington" in a county argument is the county, not Washington town.
     _, bad, _ = news_fetch.news_place_ranking(store, order="none", county="Nowhere")
@@ -967,8 +967,21 @@ def test_ask_desert_status_uses_the_map_rule(
     assert "Provisional" in note and spec is None
 
     rows, note, _ = news_fetch.news_desert_status(store, category="desert")
-    assert [row["place"] for row in rows] == ["Machias town"]
+    assert [row["place"] for row in rows] == ["Machias"]
     assert "1 places" not in note
 
     _, bad, _ = news_fetch.news_desert_status(store, category="swamp")
     assert "Unknown category" in bad
+
+
+def test_display_names_drop_the_form_unless_two_places_share_a_name(
+    municipalities: list[Municipality],
+) -> None:
+    from src.geo.gazetteer import display_names
+
+    names = display_names(municipalities)
+    assert names["2300560545"] == "Portland"
+    assert names["2301904000"] == "Bangor"
+    # Two Lincolns: the form is what tells them apart.
+    assert names["2301939475"] == "Lincoln town"
+    assert names["2301739422"] == "Lincoln plantation"

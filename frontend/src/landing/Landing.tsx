@@ -14,6 +14,7 @@
 import { useMemo, useState } from "react";
 
 import type { Municipality, NewsCoverage, NewsSummary } from "../api/types";
+import { displayNames } from "../map/names";
 import { RAMP, COLOURS } from "../map/stateColouring";
 import "./landing.css";
 
@@ -66,6 +67,7 @@ function DotMap({
 
   const dots = useMemo(() => {
     if (municipalities.length === 0) return [];
+    const names = displayNames(municipalities);
     const lats = municipalities.map((m) => m.latitude);
     const lons = municipalities.map((m) => m.longitude);
     const [minLat, maxLat] = [Math.min(...lats), Math.max(...lats)];
@@ -82,7 +84,7 @@ function DotMap({
     return municipalities
       .map((m) => ({
         geoid: m.geoid,
-        name: m.full_name,
+        name: names[m.geoid] ?? m.full_name,
         value: values[m.geoid] ?? 0,
         x: offsetX + (m.longitude - minLon) * k * scale,
         y: offsetY + (maxLat - m.latitude) * scale,

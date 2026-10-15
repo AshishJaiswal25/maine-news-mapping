@@ -454,6 +454,21 @@ body {
   position: absolute;
   inset: 0;
 }
+/* The name of the place under the pointer. It never takes the pointer, so it
+   cannot block the click it is labelling. */
+.map-hover {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(22, 24, 29, 0.88);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
 
 .map-overlay {
   position: absolute;

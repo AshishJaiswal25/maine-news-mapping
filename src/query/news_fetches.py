@@ -24,7 +24,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from src.geo import Gazetteer, GeoStore
-from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES
+from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES, display_names, normalize
 from src.geo.schemas import Municipality
 from src.news import query as news_query
 from src.news.store import DEFAULT_NEWS_DB, NewsStore
@@ -108,6 +108,11 @@ def resolve_topic(value: str | None) -> tuple[str | None, str | None]:
     return None, f"Unknown topic {value!r}. Use one of: {TOPIC_HELP}."
 
 
+def _shown_name(gazetteer: Gazetteer, town: Municipality) -> str:
+    """A town's display name: bare, unless another subdivision shares it."""
+    return town.full_name if normalize(town.name) in gazetteer.ambiguous_keys else town.name
+
+
 def resolve_place(gazetteer: Gazetteer, name: str) -> tuple[str | None, str, str | None]:
     """(GEOID, display name, note) for a Maine town, plantation, township or county."""
     raw = name.strip()
@@ -119,7 +124,7 @@ def resolve_place(gazetteer: Gazetteer, name: str) -> tuple[str | None, str, str
     if match.geoid is None:
         return None, raw, match.note or f"No Maine town or county called {raw!r}."
     town = gazetteer.get(match.geoid)
-    return match.geoid, (town.full_name if town else raw), None
+    return match.geoid, (_shown_name(gazetteer, town) if town else raw), None
 
 
 def resolve_county(name: str) -> tuple[str | None, str, str | None]:
@@ -215,7 +220,7 @@ def news_stories(
         return [], note, None
     munis = _municipalities()
     gazetteer = Gazetteer(munis)
-    names = {m.geoid: m.full_name for m in munis}
+    names = display_names(munis)
 
     place_geoid: str | None = None
     place_name = ""
@@ -328,6 +333,7 @@ def news_place_ranking(
         if note:
             return [], note, None
 
+    shown = display_names(munis)
     cov = news_query.coverage(
         store, "about", include_mentioned=include_mentions, municipalities=munis, topic=topic_id
     )
@@ -365,7 +371,7 @@ def news_place_ranking(
         ).most_common(3)
         outlets = {d for g in groups for d in outlets_by_group.get(g, ())}
         row: dict[str, Any] = {
-            "place": m.full_name,
+            "place": shown[m.geoid],
             "county": _county_name(m.county_fips),
             "stories": int(cov["town_values"].get(m.geoid, 0)),
             "outlets": len(outlets),
@@ -537,6 +543,7 @@ def news_desert_status(
             return [], note, None
 
     munis = _municipalities()
+    shown = display_names(munis)
     result = deserts.deserts(store, municipalities=munis)
     labels = {c["id"]: c["label"] for c in result["categories"]}
     order = {c["id"]: i for i, c in enumerate(result["categories"])}
@@ -590,7 +597,7 @@ def news_desert_status(
         place = result["places"][m.geoid]
         rows.append(
             {
-                "place": m.full_name,
+                "place": shown[m.geoid],
                 "county": _county_name(m.county_fips),
                 "category": labels[place["category"]],
                 "stories": place["stories"],

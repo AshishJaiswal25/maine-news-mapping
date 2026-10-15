@@ -72,6 +72,19 @@ FORM_WORD_TO_MUNI_TYPE: dict[str, MuniType | None] = {
 FORM_WORDS = frozenset(FORM_WORD_TO_MUNI_TYPE)
 
 
+def display_names(municipalities: list[Municipality]) -> dict[str, str]:
+    """GEOID -> the name to show a reader: "Portland", not "Portland city".
+
+    The municipal form is kept only where two subdivisions share a bare name,
+    so "Lincoln town" and "Lincoln plantation" stay tell-apart. Exports and
+    the gazetteer keep the full Census names.
+    """
+    counts: dict[str, int] = defaultdict(int)
+    for m in municipalities:
+        counts[m.name] += 1
+    return {m.geoid: m.full_name if counts[m.name] > 1 else m.name for m in municipalities}
+
+
 def form_hint(name: str) -> MuniType | None:
     """Recover the municipal form named in ``name``, if any.
 

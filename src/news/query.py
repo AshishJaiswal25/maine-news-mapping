@@ -25,6 +25,7 @@ from functools import lru_cache
 from typing import Any, Literal
 
 from src.geo import Gazetteer, GeoStore
+from src.geo.gazetteer import display_names
 from src.geo.schemas import Municipality
 from src.news.outlets import outlet_for
 from src.news.store import NewsStore
@@ -287,6 +288,7 @@ def network(
     if county_names is None:
         county_names = {c.geoid: c.full_name for c in GeoStore().read_counties()}
     gazetteer = Gazetteer(municipalities)
+    town_names = display_names(municipalities)
 
     members_by_group: dict[str, set[str]] = defaultdict(set)
     copies: dict[str, int] = defaultdict(int)
@@ -352,7 +354,7 @@ def network(
         {
             "id": f"p:{m.geoid}",
             "geoid": m.geoid,
-            "name": m.full_name,
+            "name": town_names[m.geoid],
             "kind": "town",
             "county_geoid": _county_of(m.geoid),
             "county": county_names.get(_county_of(m.geoid), ""),
