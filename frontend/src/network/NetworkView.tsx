@@ -17,8 +17,16 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
-import { ApiError, fetchNewsNetwork, fetchNewsStories } from "../api/client";
-import type { NetworkData, NetworkTopic, NewsStories } from "../api/types";
+import {
+  ApiError,
+  boundariesUrl,
+  fetchCounties,
+  fetchMunicipalities,
+  fetchNewsNetwork,
+  fetchNewsStories,
+} from "../api/client";
+import type { County, Municipality, NetworkData, NetworkTopic, NewsStories } from "../api/types";
+import { displayNames } from "../map/names";
 import { ControlsPanel } from "./ControlsPanel";
 import {
   type BuiltGraph,
@@ -36,12 +44,28 @@ import {
 } from "./graph";
 import { FlowCanvas } from "./FlowCanvas";
 import { type BuiltFlow, FLOW_COLOURS, buildFlow } from "./flow";
+import { GeoNetworkCanvas } from "./GeoNetworkCanvas";
+import { geoPositions } from "./geoLayout";
 import { NetworkCanvas } from "./NetworkCanvas";
 import "./network.css";
 
 const STORAGE_KEY = "mnem.network.controls.v1";
 
+/** A `?view=` naming a network view, so a link can open the map view directly. */
+function viewFromUrl(): NetworkControls["view"] | null {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("tab") !== "network") return null;
+  const view = params.get("view");
+  return VIEWS.some((option) => option.id === view) ? (view as NetworkControls["view"]) : null;
+}
+
 function loadControls(): NetworkControls {
+  const linked = viewFromUrl();
+  const controls = loadSavedControls();
+  return linked ? { ...controls, view: linked } : controls;
+}
+
+function loadSavedControls(): NetworkControls {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_CONTROLS;
@@ -83,6 +107,7 @@ function formatDate(value: string): string {
 
 const VIEWS = [
   { id: "graph", label: "Graph" },
+  { id: "map", label: "Map" },
   { id: "flow", label: "Flow" },
   { id: "topics", label: "Topics" },
   { id: "table", label: "Table" },
@@ -107,6 +132,13 @@ export function NetworkView({ tabs, visible }: Props) {
   const [controls, setControls] = useState<NetworkControls>(loadControls);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  // Geography for the map view, loaded the first time it opens. The browser
+  // has usually cached the boundaries already, from the News map.
+  const [geo, setGeo] = useState<{
+    boundaries: unknown;
+    municipalities: Municipality[];
+    counties: County[];
+  } | null>(null);
 
   useEffect(() => {
     fetchNewsNetwork()
@@ -115,6 +147,22 @@ export function NetworkView({ tabs, visible }: Props) {
   }, []);
 
   useEffect(() => saveControls(controls), [controls]);
+
+  useEffect(() => {
+    if (controls.view !== "map" || geo) return;
+    Promise.all([
+      fetch(boundariesUrl("town")).then((r) => {
+        if (!r.ok) throw new Error("No boundary set has been ingested yet.");
+        return r.json();
+      }),
+      fetchMunicipalities(),
+      fetchCounties(),
+    ])
+      .then(([boundaries, munis, counties]) =>
+        setGeo({ boundaries, municipalities: munis.municipalities, counties: counties.counties }),
+      )
+      .catch((exc) => setError(exc instanceof ApiError ? exc.message : String(exc)));
+  }, [controls.view, geo]);
 
   const graph: BuiltGraph = useMemo(
     () =>
@@ -142,6 +190,13 @@ export function NetworkView({ tabs, visible }: Props) {
       .sort((a, b) => b.value - a.value)
       .slice(0, 8);
   }, [query, graph.nodes]);
+
+  const positions = useMemo(
+    () => (geo ? geoPositions(graph, geo.municipalities, geo.counties) : new Map()),
+    [graph, geo],
+  );
+  const placeNames = useMemo(() => (geo ? displayNames(geo.municipalities) : {}), [geo]);
+  const homeless = graph.nodes.filter((n) => n.kind === "outlet" && !n.outlet?.home_geoid);
 
   const stats = graph.stats;
   const look = controls.look;
@@ -333,6 +388,56 @@ export function NetworkView({ tabs, visible }: Props) {
             <p>Size and link width grow with stories. Hover to focus; drag, scroll to zoom.</p>
           </div>
         </div>
+
+        {view === "map" && (
+          <div className="nw-canvas-wrap">
+            {geo ? (
+              <GeoNetworkCanvas
+                graph={graph}
+                look={look}
+                boundaries={geo.boundaries}
+                positions={positions}
+                names={placeNames}
+                selectedId={selectedId}
+                visible={visible}
+                onSelect={setSelectedId}
+              />
+            ) : (
+              <div className="nw-empty">Loading the map…</div>
+            )}
+            {geo && data && graph.links.length === 0 && (
+              <div className="nw-empty">
+                Nothing matches these filters. Loosen a toggle on the left.
+              </div>
+            )}
+            <div className="nw-legend">
+              {LEGEND.filter(
+                (entry) => entry.label !== "No tagged story" || controls.places.deserts,
+              ).map((entry) => (
+                <div key={entry.label}>
+                  <i
+                    className={entry.shape === "diamond" ? "is-diamond" : ""}
+                    style={{
+                      background:
+                        look.colourBy === "coverage" && entry.label.includes("outlet")
+                          ? NODE_COLOURS.neutralOutlet
+                          : entry.colour,
+                    }}
+                  />
+                  {entry.label}
+                </div>
+              ))}
+              <p>
+                Outlets sit at their home town; each line runs to a place they wrote about. Hover
+                a town or outlet to focus it; click for its stories. Drag to pan, scroll to zoom.
+                {homeless.length > 0 &&
+                  ` ${homeless.map((n) => n.name).join(", ")} ${
+                    homeless.length === 1 ? "has no home town and sits" : "have no home town and sit"
+                  } offshore.`}
+              </p>
+            </div>
+          </div>
+        )}
 
         {view === "flow" && (
           <FlowWorkspace

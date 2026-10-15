@@ -586,6 +586,25 @@
   font-size: 11.5px;
   color: #c3c2b7;
 }
+/* The map view's cards list who covers a place, or what an outlet covers. */
+.nt-list {
+  margin: 7px 0 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.nt-list-head {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8f8e88;
+  margin-bottom: 3px;
+}
+.nt-more {
+  font-size: 11px;
+  color: #8f8e88;
+  margin-top: 2px;
+}
 
 /* --- Table view -------------------------------------------------------- */
 
