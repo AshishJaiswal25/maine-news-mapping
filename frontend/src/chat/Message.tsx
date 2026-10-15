@@ -84,16 +84,19 @@ export function Message({ turn, isActiveMap, onRestoreMap }: Props) {
 
             {answer.rows.length > 0 && <RowTable rows={answer.rows} />}
 
-            {hasMapContent(answer.map_spec) && (
-              <button
-                type="button"
-                className="restore-map"
-                onClick={() => onRestoreMap(turn)}
-                disabled={isActiveMap}
-              >
-                {isActiveMap ? "shown on map" : "↻ show on map"}
-              </button>
-            )}
+            {/* A status while this answer is the one on the map, so it never
+                looks like a button that does nothing; a button once another
+                answer has replaced it. */}
+            {hasMapContent(answer.map_spec) &&
+              (isActiveMap ? (
+                <p className="map-status">
+                  <span aria-hidden="true">●</span> On the map: {answer.map_spec.title}
+                </p>
+              ) : (
+                <button type="button" className="restore-map" onClick={() => onRestoreMap(turn)}>
+                  ↻ Show this on the map
+                </button>
+              ))}
 
             {answer.fetches.length > 0 && (
               <details className="provenance">

@@ -298,10 +298,14 @@ body {
 .restore-map:hover:not(:disabled) {
   background: #d8e9f3;
 }
-.restore-map:disabled {
-  border-color: var(--border);
+.map-status {
+  margin: 9px 0 0;
+  font-size: 11.5px;
   color: var(--muted);
-  cursor: default;
+}
+.map-status span {
+  color: var(--accent);
+  margin-right: 2px;
 }
 
 .row-table-wrap {

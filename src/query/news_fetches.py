@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from typing import Any
+from typing import Any, Literal
 
 from src.geo import Gazetteer, GeoStore
 from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES, display_names, normalize
@@ -142,6 +142,7 @@ def _choropleth(
     town_values: dict[str, int],
     county_values: dict[str, int],
     zero_label: str,
+    zero_style: Literal["alert", "quiet"] = "quiet",
 ) -> MapSpec | None:
     if not any(town_values.values()):
         return None
@@ -162,7 +163,7 @@ def _choropleth(
             county_breaks=[
                 float(b) for b in news_query.breaks_for([v for v in county_values.values() if v])
             ],
-            zero_style="quiet",
+            zero_style=zero_style,
         ),
         legend=MapLegend(title=title, zero_label=zero_label, complete=True),
     )
@@ -412,14 +413,32 @@ def news_place_ranking(
             + "."
         )
 
-    title = "Stories mainly about each town" + (
-        f": {TOPIC_BY_ID[topic_id].label}" if topic_id else ""
-    )
+    # The map draws what the answer is about, not the whole window again: a
+    # top-N answer colours its N towns and leaves the rest quiet, and an answer
+    # about empty places draws them to stand out.
+    topic_part = f": {TOPIC_BY_ID[topic_id].label}" if topic_id else ""
+    title = "Stories mainly about each town" + topic_part
+    town_values = {k: int(v) for k, v in cov["town_values"].items()}
+    zero_label = "no story in the indexed outlets"
+    zero_style: Literal["alert", "quiet"] = "quiet"
+    if order == "none":
+        zero_style = "alert"
+        zero_label = f"no story {what or 'mainly about it'}"
+    else:
+        shown_ids = {m.geoid for m in ranked[:limit]}
+        town_values = {k: (v if k in shown_ids else 0) for k, v in town_values.items()}
+        if len(ranked) > len(rows):
+            where = f" in {county_label}" if county_geoid else ""
+            title = f"Top {len(rows)} towns{where} by stories mainly about them" + topic_part
+            zero_label = f"not in the top {len(rows)}"
+        elif county_geoid:
+            zero_label = f"outside {county_label}, or no story"
     spec = _choropleth(
         f"{title}, {_window_title(store)}",
-        {k: int(v) for k, v in cov["town_values"].items()},
+        town_values,
         {k: int(v) for k, v in cov["county_values"].items()},
-        "no story in the indexed outlets",
+        zero_label,
+        zero_style,
     )
     return rows, note, spec
 

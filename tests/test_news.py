@@ -985,3 +985,24 @@ def test_display_names_drop_the_form_unless_two_places_share_a_name(
     # Two Lincolns: the form is what tells them apart.
     assert names["2301939475"] == "Lincoln town"
     assert names["2301739422"] == "Lincoln plantation"
+
+
+def test_ask_top_n_map_colours_only_the_towns_in_the_answer(
+    news_fetch: Any, store: NewsStore
+) -> None:
+    # Bangor and Brewer both have a story; asking for the top one must not
+    # redraw the whole window, or the map looks like nothing changed.
+    rows, _, spec = news_fetch.news_place_ranking(store, order="most", limit=1)
+    assert len(rows) == 1
+    coloured = [geoid for geoid, value in spec.layer.values.items() if value]
+    assert len(coloured) == 1
+    assert spec.legend.zero_label == "not in the top 1"
+    assert spec.title.startswith("Top 1 towns")
+
+
+def test_ask_no_story_map_makes_the_empty_places_stand_out(
+    news_fetch: Any, store: NewsStore
+) -> None:
+    _, _, spec = news_fetch.news_place_ranking(store, order="none")
+    assert spec.renderer.zero_style == "alert"
+    assert spec.layer.values["2302945000"] == 0  # Machias, drawn as an absence
