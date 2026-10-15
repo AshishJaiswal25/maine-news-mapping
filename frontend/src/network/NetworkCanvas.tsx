@@ -20,7 +20,7 @@ import type { BuiltGraph, GraphNode, NetworkControls } from "./graph";
 
 echarts.use([GraphChart, TooltipComponent, CanvasRenderer]);
 
-const TEXT = { primary: "#ffffff", secondary: "#c3c2b7", muted: "#8f8e88" };
+const TEXT = { primary: "#16181d", secondary: "#3f4652", muted: "#6b7280" };
 
 interface Props {
   graph: BuiltGraph;
@@ -81,11 +81,11 @@ function optionFor(nodes: GraphNode[], graph: BuiltGraph, look: NetworkControls[
     tooltip: {
       trigger: "item",
       confine: true,
-      backgroundColor: "rgba(30, 30, 28, 0.96)",
-      borderColor: "#3a3a37",
+      backgroundColor: "#ffffff",
+      borderColor: "#dfe3e8",
       borderWidth: 1,
       padding: [10, 12],
-      extraCssText: "border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.45);",
+      extraCssText: "border-radius:10px; box-shadow:0 8px 24px rgba(16,24,40,.16);",
       textStyle: { color: TEXT.primary, fontSize: 12 },
       formatter: (params: { dataType: string; data: { node?: GraphNode; value?: number } }) => {
         if (params.dataType === "edge") {
@@ -107,7 +107,7 @@ function optionFor(nodes: GraphNode[], graph: BuiltGraph, look: NetworkControls[
         // rebuilds the option and the layout never jumps.
         selectedMode: "single",
         select: {
-          itemStyle: { borderColor: "#ffffff", borderWidth: 2.5 },
+          itemStyle: { borderColor: "#16181d", borderWidth: 2.5 },
           label: { show: true, color: TEXT.primary },
         },
         data: nodes.map((node) => ({
@@ -119,9 +119,10 @@ function optionFor(nodes: GraphNode[], graph: BuiltGraph, look: NetworkControls[
           symbolSize: node.size,
           itemStyle: {
             color: node.colour,
-            borderColor: "rgba(0,0,0,0.35)",
-            borderWidth: 0.6,
-            shadowBlur: look.glow && node.kind !== "desert" ? Math.min(28, node.size * 0.9) : 0,
+            // A white ring keeps touching nodes apart on the light canvas.
+            borderColor: "#ffffff",
+            borderWidth: 1,
+            shadowBlur: look.glow && node.kind !== "desert" ? Math.min(18, node.size * 0.6) : 0,
             shadowColor: node.colour,
             opacity: node.kind === "desert" ? 0.55 : 1,
           },
@@ -136,7 +137,7 @@ function optionFor(nodes: GraphNode[], graph: BuiltGraph, look: NetworkControls[
               node.kind === "outlet"
                 ? node.name.replace(/\.(com|net|org|tv|biz|me)$/, "")
                 : undefined,
-            textBorderColor: "#1a1a19",
+            textBorderColor: "#ffffff",
             textBorderWidth: 3,
           },
         })),
@@ -154,7 +155,7 @@ function optionFor(nodes: GraphNode[], graph: BuiltGraph, look: NetworkControls[
           layoutAnimation: true,
         },
         circular: { rotateLabel: true },
-        lineStyle: { color: "source", opacity: 0.22, curveness: 0.14 },
+        lineStyle: { color: "source", opacity: 0.3, curveness: 0.14 },
         emphasis: {
           focus: "adjacency",
           scale: 1.15,

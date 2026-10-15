@@ -35,7 +35,7 @@ export const FLOW_COLOURS = {
   inCounty: NODE_COLOURS.place,
   statewide: NODE_COLOURS.statewide,
   local: NODE_COLOURS.local,
-  county: "#8f8e88",
+  county: "#9aa1ab",
 } as const;
 
 export interface FlowNode {

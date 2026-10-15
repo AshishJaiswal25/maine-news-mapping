@@ -1,22 +1,22 @@
 /*
- * Network tab. Dark, after Obsidian's graph view, and scoped to .network-root
- * so nothing here reaches the map or the chat.
+ * Network tab. Light, to match the News map and Ask, and scoped to
+ * .network-root so nothing here reaches the map or the chat.
  *
- * Surfaces and text are the reference palette's dark steps; node colours come
- * from graph.ts, where they were validated against --nw-canvas.
+ * Node colours come from graph.ts, where they were validated against
+ * --nw-canvas.
  */
 
 .network-root {
-  --nw-canvas: #1a1a19;
-  --nw-panel: #20201e;
-  --nw-raised: #2a2a27;
-  --nw-line: #34342f;
-  --nw-line-soft: #2b2b28;
-  --nw-text: #ffffff;
-  --nw-text-2: #c3c2b7;
-  --nw-text-3: #8f8e88;
-  --nw-accent: #3987e5;
-  --nw-accent-soft: rgba(57, 135, 229, 0.16);
+  --nw-canvas: #f4f6f8;
+  --nw-panel: #fafbfc;
+  --nw-raised: #ffffff;
+  --nw-line: #dfe3e8;
+  --nw-line-soft: #e9ecf0;
+  --nw-text: #16181d;
+  --nw-text-2: #3f4652;
+  --nw-text-3: #6b7280;
+  --nw-accent: #2a78d6;
+  --nw-accent-soft: rgba(42, 120, 214, 0.12);
 
   position: fixed;
   inset: 0;
@@ -25,7 +25,7 @@
   grid-template-rows: minmax(0, 1fr);
   background: var(--nw-canvas);
   color: var(--nw-text);
-  color-scheme: dark;
+  color-scheme: light;
   font-size: 13px;
 }
 
@@ -76,7 +76,7 @@
   padding: 12px 12px 12px;
   border: 1px solid var(--nw-line-soft);
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0));
+  background: var(--nw-raised);
   transition: border-color 0.15s ease;
 }
 .nw-section:hover {
@@ -162,7 +162,7 @@
   width: 32px;
   height: 18px;
   border-radius: 999px;
-  background: #3a3a36;
+  background: #cfd4db;
   transition: background 0.15s ease;
   position: relative;
 }
@@ -174,12 +174,13 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #d9d8d0;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.2);
   transition: transform 0.18s ease;
 }
 .nw-switch input:checked + .nw-switch-track {
   background: var(--nw-accent);
-  box-shadow: 0 0 12px rgba(57, 135, 229, 0.45);
+  box-shadow: 0 0 8px rgba(42, 120, 214, 0.25);
 }
 .nw-switch input:checked + .nw-switch-track::after {
   transform: translateX(14px);
@@ -218,12 +219,12 @@
 }
 .nw-chip:hover {
   color: var(--nw-text-2);
-  border-color: #4a4a44;
+  border-color: #b8c0cc;
 }
 .nw-chip.is-on {
   color: var(--nw-text);
   background: var(--nw-accent-soft);
-  border-color: rgba(57, 135, 229, 0.55);
+  border-color: rgba(42, 120, 214, 0.45);
 }
 .nw-chip i {
   width: 8px;
@@ -243,7 +244,7 @@
   display: inline-flex;
   padding: 2px;
   border-radius: 9px;
-  background: #151514;
+  background: #eef1f4;
   border: 1px solid var(--nw-line);
 }
 .nw-segmented label {
@@ -258,7 +259,7 @@
 .nw-segmented label.is-on {
   background: var(--nw-raised);
   color: var(--nw-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12);
 }
 .nw-segmented input {
   position: absolute;
@@ -309,7 +310,7 @@
   overflow-y: auto;
   padding: 4px 0;
   border-radius: 8px;
-  background: #171716;
+  background: #f6f7f9;
   border: 1px solid var(--nw-line-soft);
 }
 .nw-list-actions {
@@ -337,7 +338,7 @@
   cursor: pointer;
 }
 .nw-check:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(16, 24, 40, 0.03);
 }
 .nw-check input {
   accent-color: var(--nw-accent);
@@ -374,7 +375,7 @@
   min-width: 0;
   min-height: 0;
   background:
-    radial-gradient(ellipse at 50% 40%, rgba(57, 135, 229, 0.06), transparent 60%), var(--nw-canvas);
+    radial-gradient(ellipse at 50% 40%, rgba(42, 120, 214, 0.05), transparent 60%), var(--nw-canvas);
 }
 .nw-toolbar {
   position: relative;
@@ -394,7 +395,7 @@
   padding: 7px 12px;
   border: 1px solid var(--nw-line);
   border-radius: 9px;
-  background: #151514;
+  background: #ffffff;
   color: var(--nw-text);
   font: inherit;
   font-size: 12.5px;
@@ -417,8 +418,8 @@
   list-style: none;
   border: 1px solid var(--nw-line);
   border-radius: 10px;
-  background: #222220;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  background: #ffffff;
+  box-shadow: 0 12px 28px rgba(16, 24, 40, 0.14);
 }
 .nw-results button,
 .nw-related button {
@@ -438,7 +439,7 @@
 }
 .nw-results button:hover,
 .nw-related button:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(16, 24, 40, 0.05);
   color: var(--nw-text);
 }
 .nw-results i,
@@ -516,7 +517,7 @@
   padding: 11px 13px;
   border: 1px solid var(--nw-line);
   border-radius: 12px;
-  background: rgba(32, 32, 30, 0.82);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
   font-size: 11.5px;
   color: var(--nw-text-2);
@@ -539,7 +540,7 @@
   flex: 1;
   height: 6px;
   border-radius: 3px;
-  background: linear-gradient(90deg, #184f95, #256abf, #3987e5, #6da7ec, #b7d3f6);
+  background: linear-gradient(90deg, #6da7ec, #3987e5, #256abf, #184f95, #0d366b);
 }
 .nw-legend-ramp span {
   font-size: 10.5px;
@@ -576,15 +577,15 @@
   justify-content: space-between;
   gap: 18px;
   font-size: 12px;
-  color: #c3c2b7;
+  color: #3f4652;
 }
 .nt-row strong {
-  color: #fff;
+  color: #16181d;
   font-variant-numeric: tabular-nums;
 }
 .nt-note {
   font-size: 11.5px;
-  color: #c3c2b7;
+  color: #6b7280;
 }
 /* The map view's hover card: white and the coverage blue, like the News map. */
 .mt-title {
@@ -699,9 +700,9 @@
   padding: 16px 18px 20px;
   border: 1px solid var(--nw-line);
   border-radius: 14px;
-  background: rgba(32, 32, 30, 0.94);
+  background: rgba(255, 255, 255, 0.97);
   backdrop-filter: blur(14px);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 18px 48px rgba(16, 24, 40, 0.16);
   animation: nw-slide 0.18s ease-out;
 }
 @keyframes nw-slide {
@@ -737,7 +738,7 @@
   cursor: pointer;
 }
 .nw-close:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(16, 24, 40, 0.06);
   color: var(--nw-text);
 }
 .nw-drawer h2 {
@@ -757,7 +758,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(201, 133, 0, 0.18);
-  color: #e3b04f;
+  color: #8a5a00;
   font-size: 10.5px;
 }
 .nw-figures {
@@ -770,7 +771,7 @@
   padding: 9px 10px;
   border: 1px solid var(--nw-line-soft);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--nw-panel);
 }
 .nw-figures strong {
   display: block;
@@ -929,7 +930,7 @@
   overflow-y: auto;
   padding: 14px 16px;
   border-left: 1px solid var(--nw-line-soft);
-  background: rgba(255, 255, 255, 0.015);
+  background: rgba(16, 24, 40, 0.02);
 }
 .nw-reliance h3 {
   margin: 0;
@@ -967,10 +968,10 @@
   cursor: pointer;
 }
 .nw-reliance button:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(16, 24, 40, 0.04);
 }
 .nw-reliance button.is-on {
-  border-color: rgba(57, 135, 229, 0.55);
+  border-color: rgba(42, 120, 214, 0.45);
   background: var(--nw-accent-soft);
 }
 .nw-rel-name {
@@ -1003,7 +1004,7 @@
   height: 6px;
   border-radius: 3px;
   overflow: hidden;
-  background: #2b2b28;
+  background: #e6e9ee;
 }
 .nw-rel-bar b {
   height: 100%;
@@ -1137,8 +1138,9 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+/* Dark cells (the top of the ramp) take light text. */
 .nw-matrix-table .nw-cell.is-light button {
-  color: var(--nw-canvas);
+  color: #ffffff;
 }
 .nw-matrix-table .nw-cell.is-empty button {
   color: var(--nw-text-3);
@@ -1162,7 +1164,7 @@
   border: 1px solid var(--nw-line);
   border-radius: 8px;
   background: var(--nw-raised);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.14);
   font-size: 12px;
   color: var(--nw-text-2);
   pointer-events: none;

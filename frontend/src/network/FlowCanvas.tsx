@@ -53,11 +53,11 @@ export function FlowCanvas({ flow, outletsColumn, dense = false, visible }: Prop
         tooltip: {
           trigger: "item",
           confine: true,
-          backgroundColor: "rgba(30, 30, 28, 0.96)",
-          borderColor: "#3a3a37",
+          backgroundColor: "#ffffff",
+          borderColor: "#dfe3e8",
           padding: [10, 12],
-          extraCssText: "border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.45);",
-          textStyle: { color: "#ffffff", fontSize: 12 },
+          extraCssText: "border-radius:10px; box-shadow:0 8px 24px rgba(16,24,40,.16);",
+          textStyle: { color: "#16181d", fontSize: 12 },
           formatter: (params: {
             dataType: string;
             data: { source?: string; target?: string; value?: number; id?: string };
@@ -103,10 +103,10 @@ export function FlowCanvas({ flow, outletsColumn, dense = false, visible }: Prop
                 // so no label is drawn over a flow.
                 position: node.depth === 0 ? "left" : "right",
                 formatter: node.label,
-                color: "#c3c2b7",
+                color: "#3f4652",
                 fontSize: dense ? 10.5 : 11.5,
                 fontWeight: node.depth === 1 && outletsColumn ? 400 : 500,
-                textBorderColor: "#1a1a19",
+                textBorderColor: "#ffffff",
                 textBorderWidth: 2,
               },
             })),

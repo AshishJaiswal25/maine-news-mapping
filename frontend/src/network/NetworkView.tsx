@@ -30,7 +30,7 @@ import { displayNames } from "../map/names";
 import { ControlsPanel } from "./ControlsPanel";
 import {
   type BuiltGraph,
-  DARK_RAMP,
+  COVERAGE_RAMP,
   DEFAULT_CONTROLS,
   type GraphNode,
   type MatrixRow,
@@ -417,17 +417,17 @@ export function NetworkView({ tabs, visible }: Props) {
                 <span>more stories</span>
               </div>
               <div>
-                <i style={{ background: MAP_FILLS.none, outline: "1px solid #5a5a54" }} />
+                <i style={{ background: MAP_FILLS.none, outline: "1px solid #c9ced6" }} />
                 No story under these filters
               </div>
               {controls.places.deserts && (
                 <div>
-                  <i style={{ background: NODE_COLOURS.desert, outline: "1px solid #5a5a54" }} />
+                  <i style={{ background: NODE_COLOURS.desert, outline: "1px solid #c9ced6" }} />
                   No tagged story
                 </div>
               )}
               <div>
-                <i style={{ background: MAP_FILLS.filtered, outline: "1px solid #5a5a54" }} />
+                <i style={{ background: MAP_FILLS.filtered, outline: "1px solid #c9ced6" }} />
                 Left out by a place or county filter
               </div>
               <p>
@@ -1012,8 +1012,8 @@ function TopicMatrixView({
                   const value = cell[measure];
                   const step =
                     cell.count > 0
-                      ? DARK_RAMP.indexOf(
-                          rampFor(value, matrix.breaks) as (typeof DARK_RAMP)[number],
+                      ? COVERAGE_RAMP.indexOf(
+                          rampFor(value, matrix.breaks) as (typeof COVERAGE_RAMP)[number],
                         )
                       : -1;
                   const column = matrix.columns[c];
@@ -1021,7 +1021,7 @@ function TopicMatrixView({
                     <td
                       key={cell.topic}
                       className={`nw-cell${step >= 2 ? " is-light" : ""}${cell.count ? "" : " is-empty"}`}
-                      style={step >= 0 ? { background: DARK_RAMP[step] } : undefined}
+                      style={step >= 0 ? { background: COVERAGE_RAMP[step] } : undefined}
                     >
                       <button
                         type="button"

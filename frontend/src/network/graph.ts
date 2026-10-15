@@ -9,8 +9,9 @@
  * other, only three categorical hues stay distinguishable in all pairs, so
  * nodes are coloured by type (statewide outlet, local outlet, place) and county
  * and topic are filters, never colours. Eleven topics could not each get a hue
- * that stays distinguishable; the topic matrix names them as columns instead. "Coverage" mode swaps places to a one-hue ramp
- * that brightens with story count, validated against the dark canvas.
+ * that stays distinguishable; the topic matrix names them as columns instead.
+ * "Coverage" mode swaps places to a one-hue ramp that darkens with story count,
+ * validated against the light canvas.
  */
 
 import type {
@@ -108,17 +109,17 @@ export const DEFAULT_CONTROLS: NetworkControls = {
   },
 };
 
-/** Dark-canvas colours. The first three are the all-pairs-validated slots. */
+/** Light-canvas colours. The first three are the all-pairs-validated slots. */
 export const NODE_COLOURS = {
-  statewide: "#3987e5",
-  local: "#d95926",
-  place: "#199e70",
-  desert: "#4a4945",
-  neutralOutlet: "#e8e6df",
+  statewide: "#2a78d6",
+  local: "#eb6834",
+  place: "#1baf7a",
+  desert: "#b5b3ab",
+  neutralOutlet: "#6b6a65",
 } as const;
 
-/** One hue, brighter with more stories; validated as ordinal on #1a1a19. */
-export const DARK_RAMP = ["#184f95", "#256abf", "#3987e5", "#6da7ec", "#b7d3f6"] as const;
+/** One hue, darker with more stories; validated as ordinal on #f4f6f8. */
+export const COVERAGE_RAMP = ["#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"] as const;
 
 export type NodeKind = "outlet" | "town" | "county" | "desert";
 
@@ -177,7 +178,7 @@ export function topicAllowed(topic: string, controls: NetworkControls): boolean 
 }
 
 /** Upper bounds of up to five quantile classes over positive values. */
-export function quantileBreaks(values: number[], classes = DARK_RAMP.length): number[] {
+export function quantileBreaks(values: number[], classes = COVERAGE_RAMP.length): number[] {
   const sorted = values.filter((v) => v > 0).sort((a, b) => a - b);
   if (sorted.length === 0) return [];
   const bounds: number[] = [];
@@ -194,7 +195,7 @@ export function quantileBreaks(values: number[], classes = DARK_RAMP.length): nu
 export function rampFor(value: number, breaks: number[]): string {
   const index = breaks.findIndex((upper) => value <= upper);
   const slot = index === -1 ? breaks.length - 1 : index;
-  return DARK_RAMP[Math.max(0, Math.min(slot, DARK_RAMP.length - 1))];
+  return COVERAGE_RAMP[Math.max(0, Math.min(slot, COVERAGE_RAMP.length - 1))];
 }
 
 export function buildGraph(data: NetworkData, controls: NetworkControls): BuiltGraph {

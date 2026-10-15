@@ -25,10 +25,10 @@ const MAP_NAME = "maine-towns";
 /** Fills for towns with nothing to shade. */
 export const MAP_FILLS = {
   /** In the filters, but no story under them. */
-  none: "#2a2a27",
+  none: "#e6e9ed",
   /** Left out by a place or county filter. */
-  filtered: "#1c1c1a",
-  border: "#3d3d39",
+  filtered: "#f8f9fa",
+  border: "#ffffff",
 } as const;
 
 interface Props {
@@ -163,7 +163,7 @@ export function CoverageMapCanvas({
         name: geoid,
         itemStyle: {
           areaColor: fill,
-          borderColor: selected ? "#ffffff" : MAP_FILLS.border,
+          borderColor: selected ? "#16181d" : MAP_FILLS.border,
           borderWidth: selected ? 1.8 : 0.4,
         },
         // Hover keeps the town's own shade and outlines it, rather than
@@ -197,7 +197,7 @@ export function CoverageMapCanvas({
           layoutSize: "96%",
           itemStyle: { areaColor: MAP_FILLS.none, borderColor: MAP_FILLS.border, borderWidth: 0.4 },
           emphasis: {
-            itemStyle: { borderColor: "#ffffff", borderWidth: 1.4 },
+            itemStyle: { borderColor: "#1c5cab", borderWidth: 1.4 },
             label: { show: false },
           },
           select: { disabled: true },
