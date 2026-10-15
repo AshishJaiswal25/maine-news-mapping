@@ -158,18 +158,9 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
             type: "simple",
             symbol: symbolFor("not_surveyed", true),
           } as never,
-          popupTemplate: {
-            title: "{name}",
-            content: [
-              {
-                type: "fields",
-                fieldInfos: [
-                  { fieldName: "geoid", label: "Census GEOID" },
-                  { fieldName: "muni_type", label: "Municipal form" },
-                ],
-              },
-            ],
-          },
+          // No map popup: it listed the Census GEOID. The hover label names the
+          // place, and a click opens it in the side panel.
+          popupEnabled: false,
         });
 
         townLayerRef.current = layer;
@@ -182,7 +173,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
               title: "Maine counties",
               visible: false,
               renderer: { type: "simple", symbol: symbolFor("not_surveyed", true) } as never,
-              popupTemplate: { title: "{name}", content: [{ type: "fields" }] },
+              popupEnabled: false,
             })
           : null;
         countyLayerRef.current = countyLayer;
