@@ -34,6 +34,7 @@ MUNICIPALITIES_FILE = "municipalities.json"
 BOUNDARIES_FILE = "boundaries.geojson"
 COUNTIES_FILE = "counties.json"
 COUNTY_BOUNDARIES_FILE = "county_boundaries.geojson"
+POPULATION_FILE = "population.json"
 
 
 class GeoManifest(BaseModel):
@@ -90,6 +91,25 @@ class GeoStore:
     @property
     def county_boundaries_path(self) -> Path:
         return self.directory / COUNTY_BOUNDARIES_FILE
+
+    @property
+    def population_path(self) -> Path:
+        return self.directory / POPULATION_FILE
+
+    def write_population(self, payload: dict[str, Any]) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.population_path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+
+    def read_population(self) -> dict[str, Any] | None:
+        """The population payload, or None before ``geo population`` has run.
+
+        Optional rather than an error: every view but the desert headline works
+        without it, and that one says population is missing instead of failing.
+        """
+        if not self.population_path.exists():
+            return None
+        payload: dict[str, Any] = json.loads(self.population_path.read_text(encoding="utf-8"))
+        return payload
 
     def has_counties(self) -> bool:
         """Whether the coarser unit is available.

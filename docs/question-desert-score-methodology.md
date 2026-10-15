@@ -1,7 +1,7 @@
 # Question: how should the news desert score be defined?
 
 **Purpose:** to get a decision on the definition of the project's headline published number before any code computes it.
-**Status:** blocking. The map cannot be built until this is settled, and rebuilding it after the fact would invalidate anything already published from it.
+**Status:** decided by the project team on 2026-10-15 for the news-window desert map; see the Decision section at the end. The questions below are kept as the record of what was weighed.
 
 ---
 
@@ -111,3 +111,22 @@ Build order that follows from the above, if 3.1 resolves toward corpus-based mea
 2. A view on 3.3, which is the question most likely to draw external comment.
 3. Guidance on 3.5, and any standard from the literature we should adopt rather than devise.
 4. Confirmation of 3.2 and 3.6, which I have implemented one way and can change cheaply now.
+
+## 6. Decision (2026-10-15)
+
+Taken by the project team, without waiting for the external methodology review, once the news window had enough tagged stories to measure from. Implemented in `src/news/deserts.py`; shown as the **Deserts** view of the News map (`?tab=map&view=deserts`) and answered by the Ask tab's `news_desert_status` tool.
+
+- **3.1 What counts as coverage: corpus-based, civic.** A place's coverage is the stories Claude tagged with it as the main subject. The bar is stories whose main topic is local government or schools, the accountability gap the project is about. Other stories lift a place from "news desert" to "civic desert" but no further.
+- **3.2 Unorganized territory and tribal reservations: separate.** The 42 unorganized territories and the gore are shown as "no town government"; the four reservations as "tribal nation, reported separately pending consultation". Neither is ever on the desert scale.
+- **3.3 Informal channels: not yet in the numerator.** The news window holds only outlets in Media Cloud's index, so the map measures institutional journalism as indexed. The caveat on the map says so. A second, information-access measure waits on the registry.
+- **3.4 Categories, not an index.** Covered (about one civic story a month or more, scaled to the window), thin (some), civic desert (stories, none civic), news desert (no story).
+- **3.5 Unweighted.** No outlet weighting by staffing or frequency; nothing to cite for weights yet.
+- **3.6 Unsurveyed is not a desert.** A zero is shown as "can't tell" where the index cannot see the place: no outlet based in its county appears in the index, or the town's own catalogued papers do not. Covered places in those areas still show as covered.
+
+Two conditions on reading it:
+
+- **Provisional until 90 days.** The news window now keeps 90 days (`MNEM_NEWS_WINDOW_DAYS`). Until it holds 90, the map says provisional, because a town whose select board meets monthly can go weeks without a story by chance.
+- **Population** comes from the Census Population Estimates (July 1, 2024), not the ACS: the ACS API now requires a key, and the estimates are a year newer. `python main.py geo population`.
+
+First reading (15 days, Sep 30 to Oct 14, 2026, provisional): 125 places covered; 102 civic deserts and 116 news deserts, home to 275,323 residents (19.7% of residents of towns, cities and plantations); 139 places "can't tell", 236,301 residents, mostly in Knox, Oxford, Piscataquis, Sagadahoc, Somerset, Waldo and York counties, whose local papers Media Cloud does not index.
+

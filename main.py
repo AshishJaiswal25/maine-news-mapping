@@ -286,6 +286,43 @@ def geo_resolve(
         raise typer.Exit(code=1)
 
 
+@geo_app.command("population")
+def geo_population(
+    vintage: Annotated[
+        int, typer.Option("--vintage", help="Population Estimates vintage year.")
+    ] = 2024,
+) -> None:
+    """Ingest each subdivision's population from the Census Population Estimates.
+
+    Free and deterministic. The desert map uses it to say how many people live
+    in places without local news coverage.
+    """
+    from src.geo import population
+
+    configure_logging()
+    store = GeoStore()
+    try:
+        known = {m.geoid for m in store.read_municipalities()}
+        payload = population.fetch(vintage)
+    except (GeoNotIngestedError, population.PopulationError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(code=1) from exc
+
+    found = payload["population"]
+    missing = sorted(known - set(found))
+    store.write_population(payload)
+    typer.secho(
+        f"Wrote {len(found)} populations ({sum(found.values()):,} residents, "
+        f"{payload['estimate']}) to {store.population_path}",
+        bold=True,
+    )
+    if missing:
+        typer.secho(
+            f"{len(missing)} subdivisions have no estimate: {', '.join(missing[:10])}",
+            fg=typer.colors.YELLOW,
+        )
+
+
 @app.command()
 def discover(
     scope: Annotated[

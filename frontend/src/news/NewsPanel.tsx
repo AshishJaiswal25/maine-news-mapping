@@ -10,6 +10,10 @@
  *
  * Clicking a place lists the stories behind its count, with the evidence quote
  * for each tag, so a reader can check the tagging rather than trust it.
+ *
+ * The third view, Deserts, puts each place in a category by the rule in
+ * src/news/deserts.py and states that rule beside the map, with the category
+ * counts as text, so nothing on the map has to be read from colour alone.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -18,19 +22,23 @@ import { ApiError, fetchNewsStories } from "../api/client";
 import type {
   Municipality,
   NewsCoverage,
+  NewsDeserts,
+  NewsMapView,
   NewsStories,
   NewsSummary,
   NewsView,
   SelectedPlace,
 } from "../api/types";
+import { DESERT_COLOURS } from "../map/deserts";
 
 interface Props {
-  view: NewsView;
-  onView: (view: NewsView) => void;
+  view: NewsMapView;
+  onView: (view: NewsMapView) => void;
   includeMentioned: boolean;
   onIncludeMentioned: (value: boolean) => void;
   summary: NewsSummary | null;
   coverage: NewsCoverage | null;
+  deserts: NewsDeserts | null;
   error: string | null;
   selected: SelectedPlace | null;
   onSelect: (place: SelectedPlace) => void;
@@ -59,6 +67,7 @@ export function NewsPanel({
   onIncludeMentioned,
   summary,
   coverage,
+  deserts,
   error,
   selected,
   onSelect,
@@ -70,6 +79,7 @@ export function NewsPanel({
   const [stories, setStories] = useState<NewsStories | null>(null);
   const [storiesError, setStoriesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const storiesView: NewsView = view === "published" ? "published" : "about";
   const topicLabels = useMemo(
     () => new Map((summary?.topics ?? []).map((topic) => [topic.id, topic])),
     [summary],
@@ -83,7 +93,7 @@ export function NewsPanel({
     let cancelled = false;
     setLoading(true);
     setStoriesError(null);
-    fetchNewsStories(selected.geoid, view, includeMentioned)
+    fetchNewsStories(selected.geoid, storiesView, includeMentioned)
       .then((result) => !cancelled && setStories(result))
       .catch(
         (exc) => !cancelled && setStoriesError(exc instanceof ApiError ? exc.message : String(exc)),
@@ -92,7 +102,7 @@ export function NewsPanel({
     return () => {
       cancelled = true;
     };
-  }, [selected, view, includeMentioned]);
+  }, [selected, storiesView, includeMentioned]);
 
   const names = useMemo(
     () => Object.fromEntries(municipalities.map((m) => [m.geoid, m.full_name])),
@@ -149,11 +159,22 @@ export function NewsPanel({
               />
               Published from
             </label>
+            <label className={view === "deserts" ? "is-active" : ""}>
+              <input
+                type="radio"
+                name="news-view"
+                checked={view === "deserts"}
+                onChange={() => onView("deserts")}
+              />
+              Deserts
+            </label>
           </div>
           <p className="hint">
             {view === "about"
               ? "Each distinct story, counted once at every place Claude found it is about."
-              : "Each outlet's copy of a story, counted at the outlet's home town."}
+              : view === "published"
+                ? "Each outlet's copy of a story, counted at the outlet's home town."
+                : "Each place by how much of its news is about its local government or schools."}
           </p>
           {view === "about" && (
             <label className="news-check">
@@ -199,6 +220,9 @@ export function NewsPanel({
                 Clear
               </button>
             </div>
+            {view === "deserts" && deserts && (
+              <DesertDetail deserts={deserts} geoid={selected.geoid} level={level} />
+            )}
             {loading && <p className="hint">Loading stories…</p>}
             {storiesError && <p className="hint">{storiesError}</p>}
             {stories && !loading && (
@@ -241,6 +265,8 @@ export function NewsPanel({
               </>
             )}
           </section>
+        ) : view === "deserts" ? (
+          <DesertSummary deserts={deserts} countyNames={countyNames} />
         ) : (
           <section className="news-section">
             <h3 className="news-subhead">
@@ -301,5 +327,103 @@ export function NewsPanel({
           )}
       </div>
     </aside>
+  );
+}
+
+const fmt = (value: number | null | undefined) =>
+  value === null || value === undefined ? "–" : value.toLocaleString();
+
+/** The rule, the headline and every category, as text beside the map. */
+function DesertSummary({
+  deserts,
+  countyNames,
+}: {
+  deserts: NewsDeserts | null;
+  countyNames: Record<string, string>;
+}) {
+  if (!deserts) return <p className="hint news-section">Loading the desert map…</p>;
+  const { headline, rule } = deserts;
+  const minimum = rule.covered_minimum;
+  return (
+    <section className="news-section desert-summary">
+      {headline.desert_population !== null && (
+        <p className="desert-headline">
+          <strong>{fmt(headline.desert_population)}</strong> Mainers live in places with no story
+          about their local government or schools in this window
+          {headline.share !== null && ` (${headline.share}% of residents of towns and cities)`}.
+        </p>
+      )}
+      <ul className="desert-list">
+        {deserts.categories.map((category) => (
+          <li key={category.id} className={category.on_scale ? "" : "is-off-scale"}>
+            <span
+              className={`swatch${category.id === "cant_tell" ? " swatch-hatched" : ""}`}
+              style={{ background: DESERT_COLOURS[category.id] }}
+            />
+            <span className="desert-name">
+              <strong>{category.label}</strong>
+              <small>{category.description}</small>
+            </span>
+            <span className="desert-count">
+              {category.places}
+              {category.population !== null && <small>{fmt(category.population)} people</small>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="hint">
+        Covered means at least {minimum} {minimum === 1 ? "story" : "stories"} mainly about the
+        place's local government or schools in the window, about one a month.
+        {deserts.blind_counties.length > 0 &&
+          ` Can't tell: no outlet based in ${deserts.blind_counties
+            .map((geoid) => countyNames[geoid] ?? geoid)
+            .join(", ")} is in Media Cloud's index, and neither are some towns' own papers.`}
+      </p>
+      <p className="hint">{deserts.caveat}</p>
+      {deserts.population_source && <p className="hint">Population: {deserts.population_source}.</p>}
+    </section>
+  );
+}
+
+/** One place's category and the counts that decided it. */
+function DesertDetail({
+  deserts,
+  geoid,
+  level,
+}: {
+  deserts: NewsDeserts;
+  geoid: string;
+  level: SelectedPlace["level"];
+}) {
+  if (level === "county") {
+    const share = deserts.county_values[geoid];
+    return (
+      <p className="desert-detail">
+        {share === undefined
+          ? "Can't tell: no outlet based in this county is in Media Cloud's index."
+          : `${share}% of residents of this county's towns live in a civic or news desert.`}
+      </p>
+    );
+  }
+  const place = deserts.places[geoid];
+  const category = deserts.categories.find((c) => c.id === place?.category);
+  if (!place || !category) return null;
+  return (
+    <div className="desert-detail">
+      <p>
+        <span
+          className={`swatch${category.id === "cant_tell" ? " swatch-hatched" : ""}`}
+          style={{ background: DESERT_COLOURS[category.id] }}
+        />
+        <strong>{category.label}</strong>: {category.description.toLowerCase()}.
+      </p>
+      <p className="hint">
+        {place.stories} {place.stories === 1 ? "story" : "stories"} mainly about it, {place.civic}{" "}
+        about its government or schools
+        {place.population !== null && ` · ${fmt(place.population)} residents`}.
+        {place.blind === "paper" && " Its own local paper is not in Media Cloud's index."}
+        {place.blind === "county" && " No outlet based in its county is in Media Cloud's index."}
+      </p>
+    </div>
   );
 }

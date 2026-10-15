@@ -198,6 +198,10 @@ export interface LegendEntry {
  * colouring cannot leave the legend describing the previous behaviour.
  */
 export function legendFor(spec: MapSpec, level: "town" | "county" = "town"): LegendEntry[] {
+  // A map that brings its own legend (the desert categories) uses it as given.
+  const ready = level === "county" ? spec.legend?.county_entries : spec.legend?.entries;
+  if (ready) return ready;
+
   const breaks =
     (level === "county" && spec.layer?.county_values ? spec.renderer?.county_breaks : undefined) ??
     spec.renderer?.breaks ??

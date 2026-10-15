@@ -76,8 +76,9 @@ class Settings(BaseSettings):
     # outlet registry: these rows describe what was published, not who exists.
     # Days of news the database keeps. Each update adds the newest days and,
     # once the window is full, drops the oldest, so it rolls forward a day at
-    # a time. 31 covers a month end to end, e.g. Sep 30 to Oct 30.
-    news_window_days: int = Field(default=31, ge=1, le=90)
+    # a time. 90, because the desert map needs about three months before a
+    # small town's monthly select board meeting reliably shows up in it.
+    news_window_days: int = Field(default=90, ge=1, le=90)
     # Tagging each story with places and topics: a narrow, high-volume task.
     news_geotag_model: str = "claude-sonnet-5-5"
     news_geotag_effort: Effort = Effort.MEDIUM

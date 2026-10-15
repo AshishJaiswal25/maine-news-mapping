@@ -11,6 +11,7 @@ sign that logic is leaking out of ``src/query`` and into the transport.
     GET  /news/coverage   per-town and per-county story counts for one view
     GET  /news/stories    the stories behind one place's count
     GET  /news/network    the outlet-to-place coverage graph
+    GET  /news/deserts    each place's coverage category, for the desert map
 
 The two geography endpoints are separate because their payloads differ by an
 order of magnitude and the map needs both for different reasons: geometry to
@@ -267,5 +268,20 @@ async def news_network() -> dict[str, Any]:
 
     try:
         return query.network(_news_store())
+    except GeoNotIngestedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/news/deserts")
+async def news_deserts() -> dict[str, Any]:
+    """Every place's category on the desert map, with the rule and the caveat.
+
+    Computed from the same tags as the other views, so a desert on this map is
+    always a place the "written about" view shows with no civic story.
+    """
+    from src.news import deserts
+
+    try:
+        return deserts.deserts(_news_store())
     except GeoNotIngestedError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

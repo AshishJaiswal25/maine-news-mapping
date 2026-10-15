@@ -8,6 +8,7 @@ import type {
   MunicipalitiesResponse,
   NetworkData,
   NewsCoverage,
+  NewsDeserts,
   NewsStories,
   NewsSummary,
   NewsView,
@@ -85,6 +86,10 @@ export async function fetchNewsStories(
     include_mentioned: String(includeMentioned),
   });
   return (await unwrap(await fetch(`${BASE}/news/stories?${params}`))) as NewsStories;
+}
+
+export async function fetchNewsDeserts(): Promise<NewsDeserts> {
+  return (await unwrap(await fetch(`${BASE}/news/deserts`))) as NewsDeserts;
 }
 
 export async function fetchNewsNetwork(): Promise<NetworkData> {

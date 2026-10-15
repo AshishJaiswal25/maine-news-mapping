@@ -950,3 +950,25 @@ def test_one_hour_cache_writes_bill_at_twice_the_input_rate() -> None:
     # Without the breakdown, a write here is taken to be the 1-hour kind.
     usage.cache_creation = None
     assert _cost(usage, "claude-opus-5-5", batch=True)[0] == pytest.approx(4.0)
+
+
+def test_ask_desert_status_uses_the_map_rule(
+    news_fetch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("src.news.deserts.GeoStore.read_population", lambda self: None)
+    store = news_fetch.open_news_store()
+
+    rows, note, spec = news_fetch.news_desert_status(store)
+    by_category = {row["category"]: row["places"] for row in rows}
+    # Machias's own paper is indexed, so its zero is a finding; the Penobscot,
+    # Oxford and Cumberland places have no local outlet in the index.
+    assert by_category["News desert"] == 1
+    assert by_category["Can't tell"] == 5
+    assert "Provisional" in note and spec is None
+
+    rows, note, _ = news_fetch.news_desert_status(store, category="desert")
+    assert [row["place"] for row in rows] == ["Machias town"]
+    assert "1 places" not in note
+
+    _, bad, _ = news_fetch.news_desert_status(store, category="swamp")
+    assert "Unknown category" in bad

@@ -498,3 +498,112 @@ def news_outlet_topics(
         "once per outlet that ran it."
     )
     return rows, note, None
+
+
+def _desert_categories(value: str | None) -> tuple[set[str] | None, str | None]:
+    """(category ids, note) for a category the model named; None means all."""
+    from src.news.deserts import CATEGORIES, DESERTS
+
+    if not value:
+        return None, None
+    wanted = value.strip().lower().replace("'", "").replace("\u2019", "")
+    if wanted in ("desert", "deserts", "any desert"):
+        return set(DESERTS), None
+    for c in CATEGORIES:
+        if wanted in (c.id, c.id.replace("_", " "), c.label.lower().replace("'", "")):
+            return {c.id}, None
+    names = ", ".join(c.label.lower() for c in CATEGORIES)
+    return None, f"Unknown category {value!r}. Use one of: {names}, or 'desert' for both."
+
+
+def news_desert_status(
+    store: NewsStore,
+    *,
+    county: str | None = None,
+    category: str | None = None,
+    limit: int = 40,
+) -> NewsFetchResult:
+    """Places by their category on the desert map, by the same rule the map uses."""
+    from src.news import deserts
+
+    wanted, note = _desert_categories(category)
+    if note:
+        return [], note, None
+    county_geoid: str | None = None
+    county_label = ""
+    if county:
+        county_geoid, county_label, note = resolve_county(county)
+        if note:
+            return [], note, None
+
+    munis = _municipalities()
+    result = deserts.deserts(store, municipalities=munis)
+    labels = {c["id"]: c["label"] for c in result["categories"]}
+    order = {c["id"]: i for i, c in enumerate(result["categories"])}
+    pool = [
+        m
+        for m in munis
+        if county_geoid is None or f"{MAINE_STATE_FIPS}{m.county_fips}" == county_geoid
+    ]
+
+    minimum = result["rule"]["covered_minimum"]
+    rule = (
+        f"Covered means at least {minimum} {'story' if minimum == 1 else 'stories'} mainly "
+        "about the place's local government or schools in the window (about one a month)"
+    )
+    window = _window_label(store)
+    provisional = (
+        f" Provisional: the window has {result['days']} of the {result['full_window_days']} "
+        "days the categories are meant to rest on."
+        if result["provisional"]
+        else ""
+    )
+    where = f" in {county_label}" if county_geoid else ""
+
+    if wanted is None:
+        rows: Rows = []
+        for c in result["categories"]:
+            places = [m for m in pool if result["places"][m.geoid]["category"] == c["id"]]
+            people = [result["places"][m.geoid]["population"] or 0 for m in places]
+            rows.append(
+                {
+                    "category": c["label"],
+                    "places": len(places),
+                    "residents": sum(people) if result["population_source"] else None,
+                    "meaning": c["description"],
+                }
+            )
+        note = f"Desert categories{where}, {window}. {rule}.{provisional} {deserts.CAVEAT}"
+        return rows, note, None
+
+    chosen = sorted(
+        (m for m in pool if result["places"][m.geoid]["category"] in wanted),
+        key=lambda m: (
+            order[result["places"][m.geoid]["category"]],
+            -(result["places"][m.geoid]["population"] or 0),
+            m.full_name,
+        ),
+    )
+    limit = max(1, min(limit, MAX_ROWS))
+    rows = []
+    for m in chosen[:limit]:
+        place = result["places"][m.geoid]
+        rows.append(
+            {
+                "place": m.full_name,
+                "county": _county_name(m.county_fips),
+                "category": labels[place["category"]],
+                "stories": place["stories"],
+                "civic_stories": place["civic"],
+                "population": place["population"],
+            }
+        )
+    named = " or ".join(sorted(labels[i].lower() for i in wanted))
+    noun = "place" if len(chosen) == 1 else "places"
+    verb = "is" if len(chosen) == 1 else "are"
+    note = (
+        f"{len(chosen)} {noun}{where} {verb} {named}, {window}"
+        + (f"; showing the {len(rows)} largest" if len(chosen) > len(rows) else "")
+        + f". {rule}.{provisional} {deserts.CAVEAT}"
+    )
+    return rows, note, None

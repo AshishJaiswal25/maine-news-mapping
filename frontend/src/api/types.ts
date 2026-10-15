@@ -41,18 +41,21 @@ export interface MapLayer {
    * place of summing towns, which double-counts anything spanning two towns.
    */
   county_values?: Record<string, number> | null;
+  /** GEOID to category id, for a categorical map such as the desert view. */
+  categories?: Record<string, string> | null;
   geojson: unknown | null;
 }
 
 export interface MapRenderer {
-  type: "class_breaks" | "heatmap" | "graduated_symbol" | "simple";
+  type: "class_breaks" | "heatmap" | "graduated_symbol" | "simple" | "categories";
   field: string | null;
   breaks: number[];
   /** "quiet" draws a measured zero in neutral grey rather than alarm red. */
   zero_style?: "alert" | "quiet";
   /** Class breaks for the county view, when county values are supplied. */
   county_breaks?: number[];
-  ramp: "sequential" | "diverging";
+  /** "desert" shades the county view in the desert map's orange ramp. */
+  ramp: "sequential" | "diverging" | "desert";
 }
 
 export interface MapSpec {
@@ -72,6 +75,9 @@ export interface MapSpec {
     zero_label?: string;
     /** Every unit was measured, so "not surveyed" never applies. */
     complete?: boolean;
+    /** Ready-made entries, for maps whose legend is not a ramp of values. */
+    entries?: { label: string; swatch: string; hatched: boolean }[];
+    county_entries?: { label: string; swatch: string; hatched: boolean }[];
   };
   popup: { title_field: string | null; fields: string[] };
   label_field: string | null;
@@ -137,6 +143,57 @@ export interface County {
 
 /** Which question the news map answers. */
 export type NewsView = "about" | "published";
+
+/** The news map's views: the two counts, plus the desert categories. */
+export type NewsMapView = NewsView | "deserts";
+
+export type DesertCategoryId =
+  | "covered"
+  | "thin"
+  | "civic_desert"
+  | "news_desert"
+  | "cant_tell"
+  | "no_government"
+  | "tribal";
+
+export interface DesertCategory {
+  id: DesertCategoryId;
+  label: string;
+  description: string;
+  on_scale: boolean;
+  places: number;
+  population: number | null;
+}
+
+export interface DesertPlace {
+  category: DesertCategoryId;
+  /** Why the index cannot see the place, where that decided its category. */
+  blind: "county" | "paper" | null;
+  stories: number;
+  civic: number;
+  population: number | null;
+}
+
+export interface NewsDeserts {
+  window: NewsWindow | null;
+  days: number;
+  provisional: boolean;
+  full_window_days: number;
+  rule: { civic_topics: string[]; covered_minimum: number; civic_per_30_days: number };
+  categories: DesertCategory[];
+  places: Record<string, DesertPlace>;
+  /** County GEOID to the share (percent) of residents living in a desert. */
+  county_values: Record<string, number>;
+  county_breaks: number[];
+  blind_counties: string[];
+  headline: {
+    desert_population: number | null;
+    organized_population: number | null;
+    share: number | null;
+  };
+  population_source: string | null;
+  caveat: string;
+}
 
 export interface NewsWindow {
   start: string;

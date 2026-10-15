@@ -21,7 +21,8 @@ Layers B through F, the deterministic Census/FCC ETL, the read API, and the ArcG
 | ArcGIS Online REST client (geocoding, feature queries) | Wired, needs a credential to test against |
 | Cost accounting and per-run spend ceiling | Working |
 | Persistence | JSONL file store; PostGIS schema drafted but parked |
-| Desert and resilience scores | Blocked on a methodology decision, see `docs/question-desert-score-methodology.md` |
+| News desert map | Working, provisional until the window holds 90 days; definition in `docs/question-desert-score-methodology.md` § 6 |
+| Resilience scores | Not started |
 | Frontend interactive map | Not started. Stack chosen: React, TypeScript, Vite |
 | Layers B-F, ETL connectors, publish step | Not started |
 
@@ -188,7 +189,7 @@ Answers are rendered by swapping the layer's renderer rather than reloading its 
 
 ### The news map
 
-The interface opens on a second mode, **News map**: every story Media Cloud indexed from Maine outlets over a rolling window of up to 31 days (`MNEM_NEWS_WINDOW_DAYS`), geotagged by Claude. Each update adds the newest days and, once the window is full, drops the oldest.
+The interface opens on a second mode, **News map**: every story Media Cloud indexed from Maine outlets over a rolling window of up to 90 days (`MNEM_NEWS_WINDOW_DAYS`), geotagged by Claude. Each update adds the newest days and, once the window is full, drops the oldest.
 
 ```bash
 .venv/bin/python main.py news update             # the daily cycle: run + geotag + snapshot
@@ -206,7 +207,7 @@ The interface opens on a second mode, **News map**: every story Media Cloud inde
 - **Geotag** asks Claude (`MNEM_NEWS_GEOTAG_MODEL`, default Sonnet 5.5; the Ask tab reasons with `MNEM_LLM_MODEL`, Opus 5.5) which Maine places each story is about, as primary subject or passing mention, with a quote as evidence. The gazetteer checks every name against the Census subdivisions, county included; anything it rejects is kept for review, never mapped. A pre-run estimate is checked against `MNEM_NEWS_GEOTAG_COST_CEILING_USD`.
 - **Topics** come from the same call: one main topic per story and up to three secondary ones, from ten local information needs (public safety, health, schools, transportation, jobs and housing, environment, community services and events, local government and elections, sports and recreation, community life) plus "other". The list and its wording live in `src/prompts/topic_prompts.py`. Stories geotagged before topics existed get them from `news topics`, which uses the same model, effort and story text; both commands share one spend ledger and one cap.
 
-Two views: **Written about** counts each distinct story once at the places it is about; **Published from** counts each outlet's copy at the outlet's home town (`src/news/outlets.py`, where unverified home towns are flagged). Click a place for the stories behind its count.
+Three views: **Written about** counts each distinct story once at the places it is about; **Published from** counts each outlet's copy at the outlet's home town (`src/news/outlets.py`, where unverified home towns are flagged); **Deserts** puts every place in a category by how much of its coverage is about its local government or schools (`src/news/deserts.py`; the rule is § 6 of `docs/question-desert-score-methodology.md`). Click a place for the stories behind its count. `?tab=map&view=deserts` links straight to the desert map, whose headline population comes from `python main.py geo population`.
 Counts describe Media Cloud's index, not every newsroom in Maine - the banner says so.
 
 The **Ask** tab answers plain-language questions from the same stories: what the news was in a town, which towns had the most or no stories (for a topic or a county), what an outlet covers. Those answers draw their counts on the map and carry the window's caveat; questions about who an outlet is still go to the reviewed registry, and older news to a live Media Cloud search. The four news tools are in `src/query/news_fetches.py`.

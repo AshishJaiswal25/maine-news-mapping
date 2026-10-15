@@ -21,12 +21,15 @@ import {
   fetchCounties,
   fetchMunicipalities,
   fetchNewsCoverage,
+  fetchNewsDeserts,
   fetchNewsSummary,
 } from "./api/client";
 import type {
   MapSpec,
   Municipality,
   NewsCoverage,
+  NewsDeserts,
+  NewsMapView,
   NewsSummary,
   NewsView,
   SelectedPlace,
@@ -36,6 +39,7 @@ import { ChatPanel } from "./chat/ChatPanel";
 import type { Turn } from "./chat/Message";
 import { MapPanel } from "./map/MapPanel";
 import { hasMapContent } from "./map/applySpec";
+import { desertSpec } from "./map/deserts";
 import { NetworkView } from "./network/NetworkView";
 import { NewsPanel } from "./news/NewsPanel";
 import { type EntryTarget, Landing } from "./landing/Landing";
@@ -93,14 +97,14 @@ function newsSpec(coverage: NewsCoverage): MapSpec {
   };
 }
 
-function newsNote(coverage: NewsCoverage): SurveyNote {
+function newsNote(caveat: string): SurveyNote {
   return {
     completeness: "scoped",
     scopes_surveyed: [],
     last_surveyed_at: null,
     outlets_in_registry: 0,
     pending_review: 0,
-    caveat: coverage.caveat,
+    caveat,
   };
 }
 
@@ -112,6 +116,12 @@ function tabFromUrl(): EntryTarget | null {
 }
 
 const URL_TAB: Record<EntryTarget, string> = { news: "map", network: "network", ask: "ask" };
+
+/** The news map view a `?view=` value names, so a link can open the desert map. */
+function viewFromUrl(): NewsMapView {
+  const view = new URLSearchParams(window.location.search).get("view");
+  return view === "deserts" || view === "published" ? view : "about";
+}
 
 export default function App() {
   // A link with `?tab=` opens that tab directly; a bare link opens the front
@@ -168,9 +178,12 @@ export default function App() {
   const [activeTurn, setActiveTurn] = useState<Turn | null>(null);
 
   // News mode.
-  const [view, setView] = useState<NewsView>("about");
+  const [view, setView] = useState<NewsMapView>(viewFromUrl);
+  // The desert view lists stories as "written about" does, so it reads that count.
+  const coverageView: NewsView = view === "published" ? "published" : "about";
   const [includeMentioned, setIncludeMentioned] = useState(false);
   const [coverage, setCoverage] = useState<NewsCoverage | null>(null);
+  const [deserts, setDeserts] = useState<NewsDeserts | null>(null);
   const [summary, setSummary] = useState<NewsSummary | null>(null);
   const [newsError, setNewsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedPlace | null>(null);
@@ -196,7 +209,7 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    fetchNewsCoverage(view, includeMentioned)
+    fetchNewsCoverage(coverageView, includeMentioned)
       .then((result) => {
         if (!cancelled) {
           setCoverage(result);
@@ -209,7 +222,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [view, includeMentioned]);
+  }, [coverageView, includeMentioned]);
+
+  // Loaded the first time the desert view opens, then kept: it changes only
+  // when the data does, which is once a day.
+  useEffect(() => {
+    if (view !== "deserts" || deserts) return;
+    fetchNewsDeserts()
+      .then(setDeserts)
+      .catch((exc) => setNewsError(exc instanceof ApiError ? exc.message : String(exc)));
+  }, [view, deserts]);
 
   // A selection belongs to one unit; switching unit clears it.
   useEffect(() => setSelected((current) => (current?.level === level ? current : null)), [level]);
@@ -225,10 +247,12 @@ export default function App() {
     }
   }
 
-  const news = useMemo(
-    () => (coverage ? { spec: newsSpec(coverage), note: newsNote(coverage) } : null),
-    [coverage],
-  );
+  const news = useMemo(() => {
+    if (view === "deserts") {
+      return deserts ? { spec: desertSpec(deserts), note: newsNote(deserts.caveat) } : null;
+    }
+    return coverage ? { spec: newsSpec(coverage), note: newsNote(coverage.caveat) } : null;
+  }, [view, coverage, deserts]);
 
   // An answer that drew nothing leaves the week's news map in place, rather than
   // a blank state map that would read as "nothing here was ever looked at".
@@ -283,6 +307,7 @@ export default function App() {
               onIncludeMentioned={setIncludeMentioned}
               summary={summary}
               coverage={coverage}
+              deserts={deserts}
               error={newsError}
               selected={selected}
               onSelect={setSelected}

@@ -71,7 +71,7 @@ Your tools read from three different places and you must always make clear which
 one an answer rests on.
 
   1. THE NEWS WINDOW - every story Media Cloud indexed from Maine outlets over \
-the recent window (up to the last month; the tools give its exact dates), each \
+the recent window (up to the last 90 days; the tools give its exact dates), each \
 read by Claude, tagged to the Maine places it is about and \
 classified by topic. This is what the News map and Network tab show. The \
 news_* tools read it. Use it first for questions about what got covered: which \
@@ -102,14 +102,22 @@ formally covers.
 
 WHEN A QUESTION CANNOT BE ANSWERED
 
-Several important questions cannot be answered from the current data - which \
-towns are news deserts in the formal sense, or how coverage compares against \
-health and economic indicators. The fetch tools will tell you so and explain \
-what is missing. Relay that plainly and say what would be needed. This is a \
-useful answer, not a failure, and it is far better than a number that looks \
-authoritative. When someone asks about news deserts, news_place_ranking with \
-order "none" says which towns had no story in the indexed outlets in the window: \
-offer that, with its limits, alongside the explanation.
+Some important questions cannot be answered from the current data, such as \
+how coverage compares against health and economic indicators. The fetch tools \
+will tell you so and explain what is missing. Relay that plainly and say what \
+would be needed. This is a useful answer, not a failure, and it is far better \
+than a number that looks authoritative.
+
+NEWS DESERTS
+
+For questions about news deserts, call news_desert_status. It classifies every \
+place by the project's rule: covered (about one story a month on local \
+government or schools), thin, civic desert (stories, but none about government \
+or schools), news desert (no story at all), and "can't tell" where the index \
+cannot see the place's local papers. State the rule in a phrase, say it \
+measures Media Cloud's index, and when the note says the window is provisional, \
+say so. Never call a "can't tell" place a desert, and never treat unorganized \
+territories or tribal nations as deserts: they are reported separately.
 
 STYLE
 
@@ -251,6 +259,19 @@ class _NewsOutletArgs(BaseModel):
         default=False,
         description="Include national and out-of-state stories, not only stories about Maine.",
     )
+
+
+class _NewsDesertArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    county: str | None = Field(default=None, description="Optional Maine county, e.g. 'Hancock'.")
+    category: str | None = Field(
+        default=None,
+        description=(
+            "Optional category: covered, thin, civic desert, news desert, can't tell, "
+            "or 'desert' for both kinds of desert. Omit for a count per category."
+        ),
+    )
+    limit: int = Field(default=40, ge=1, le=200)
 
 
 # Escape sequences the model sometimes emits as literal characters inside a
@@ -415,6 +436,15 @@ class QueryAgent:
                 "it to compare every outlet.",
                 _NewsOutletArgs,
                 news_fetches.news_outlet_topics,
+            ),
+            wrap_news(
+                "news_desert_status",
+                "Each place's category on the news desert map: covered, thin, civic "
+                "desert, news desert, or can't tell, with its story counts and "
+                "population. Omit category for how many places and residents fall in "
+                "each; name one, optionally with a county, for the places in it.",
+                _NewsDesertArgs,
+                news_fetches.news_desert_status,
             ),
             wrap(
                 "survey_status",

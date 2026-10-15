@@ -15,8 +15,9 @@
  * imports nothing from ArcGIS and is testable in a plain Node process.
  */
 
-import type { MapSpec, Municipality, SurveyNote } from "../api/types";
+import type { DesertCategoryId, MapSpec, Municipality, SurveyNote } from "../api/types";
 import { rollUpToCounties } from "./aggregate";
+import { desertCountySymbolFor, desertSymbolFor } from "./deserts";
 import {
   type Symbol,
   countySymbolFor,
@@ -50,6 +51,20 @@ export function rendererFor(
   municipalities: Municipality[],
   note: SurveyNote,
 ): UniqueValueRendererSpec {
+  // A categorical map names each place's state directly; nothing is derived.
+  const categories = spec.layer?.categories;
+  if (spec.renderer?.type === "categories" && categories) {
+    return {
+      type: "unique-value",
+      field: "geoid",
+      defaultSymbol: symbolFor("not_surveyed", true),
+      uniqueValueInfos: Object.entries(categories).map(([geoid, category]) => ({
+        value: geoid,
+        symbol: desertSymbolFor(category as DesertCategoryId),
+      })),
+    };
+  }
+
   const values = spec.layer?.values ?? {};
   const breaks = spec.renderer?.breaks ?? [];
   const graded = spec.kind === "choropleth" && breaks.length > 0;
@@ -95,6 +110,20 @@ export function countyRendererFor(
   municipalities: Municipality[],
   note: SurveyNote,
 ): UniqueValueRendererSpec {
+  // The desert map's counties are a share of residents, on its own ramp. A
+  // county the index cannot see is absent and falls through to the hatch.
+  if (spec.renderer?.ramp === "desert") {
+    const breaks = spec.renderer.county_breaks ?? [];
+    return {
+      type: "unique-value",
+      field: "geoid",
+      defaultSymbol: countySymbolFor("not_surveyed", 0, breaks, false),
+      uniqueValueInfos: Object.entries(spec.layer?.county_values ?? {}).map(
+        ([county, share]) => ({ value: county, symbol: desertCountySymbolFor(share, breaks) }),
+      ),
+    };
+  }
+
   // A source that computed its own county values is trusted over a town sum:
   // a story about two towns in one county is one county story, not two.
   const direct = spec.layer?.county_values;
