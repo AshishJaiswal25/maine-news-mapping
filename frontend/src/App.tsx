@@ -236,15 +236,12 @@ export default function App() {
   // A selection belongs to one unit; switching unit clears it.
   useEffect(() => setSelected((current) => (current?.level === level ? current : null)), [level]);
 
-  // A new answer takes over the map only when it has something to draw.
-  // Otherwise the previous map stays, which is less jarring than blanking it
-  // for a question that happened to be answered in prose alone.
+  // Every answer takes over the map. One that draws something shows its own
+  // map; one answered in prose alone shows the window's news map rather than
+  // leaving an earlier question's map beside an answer it does not belong to.
+  // Earlier answers can still be put back from their "Show this on the map".
   function handleAnswer(turn: Turn) {
-    if (turn.answer && hasMapContent(turn.answer.map_spec)) {
-      setActiveTurn(turn);
-    } else if (turn.answer) {
-      setActiveTurn((current) => current ?? turn);
-    }
+    if (turn.answer) setActiveTurn(turn);
   }
 
   const news = useMemo(() => {
@@ -331,9 +328,10 @@ export default function App() {
           <MapPanel
             spec={spec}
             note={note}
+            // A click browses the news for that place. In Ask the map belongs to
+            // the answer, so a click there stays in Ask and keeps its map.
             onSelect={(place) => {
-              setSelected(place);
-              setMode("news");
+              if (mode === "news") setSelected(place);
             }}
             onLevelChange={setLevel}
           />
