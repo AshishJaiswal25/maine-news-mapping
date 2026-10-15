@@ -146,6 +146,9 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
         const layer = new GeoJSONLayer({
           url: blobUrl,
           objectIdField: "OBJECTID",
+          // Without this a click returns only the fields the renderer needs,
+          // the GEOID, and the panel has no name to show.
+          outFields: ["geoid", "name", "muni_type"],
           title: "Maine municipalities",
           renderer: {
             type: "simple",
@@ -171,6 +174,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
           ? new GeoJSONLayer({
               url: countyBlobUrl,
               objectIdField: "OBJECTID",
+              outFields: ["geoid", "name"],
               title: "Maine counties",
               visible: false,
               renderer: { type: "simple", symbol: symbolFor("not_surveyed", true) } as never,
@@ -248,10 +252,16 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
           const graphic = hit.results.find((result) => result.type === "graphic");
           const attributes = graphic && "graphic" in graphic ? graphic.graphic.attributes : null;
           if (attributes?.geoid) {
+            const geoid = String(attributes.geoid);
+            const level = target === layer ? "town" : "county";
+            // The name comes from the attribute rows loaded with the map, so
+            // a click always shows "Brewer city", never a bare GEOID.
+            const known =
+              level === "town" ? byGeoid.get(geoid)?.full_name : countyByGeoid.get(geoid)?.full_name;
             onSelectRef.current({
-              geoid: String(attributes.geoid),
-              name: String(attributes.name ?? attributes.geoid),
-              level: target === layer ? "town" : "county",
+              geoid,
+              name: known ?? (attributes.name ? String(attributes.name) : geoid),
+              level,
             });
           }
         });
