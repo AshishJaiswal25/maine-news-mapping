@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Maine News Map: daily news update at 6:00. If the Mac is asleep at 6:00,
+  Maine News Map: daily news update at 12:00. If the Mac is asleep at 12:00,
   macOS runs it when the Mac wakes. Output goes to logs/daily-update.log in
   the project. Remove with:
     launchctl bootout gui/$(id -u)/com.mainenewsmap.daily-update
@@ -25,7 +25,7 @@
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key>
-    <integer>6</integer>
+    <integer>12</integer>
     <key>Minute</key>
     <integer>0</integer>
   </dict>

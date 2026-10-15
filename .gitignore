@@ -26,6 +26,8 @@ data/cache/
 data/geo/
 # News window: holds publishers' article text, which is never committed or republished.
 data/news/
+# Worktree of origin/main that scripts/daily-update.sh publishes the snapshot from.
+.publish/
 *.zip
 *.shp
 *.shx
