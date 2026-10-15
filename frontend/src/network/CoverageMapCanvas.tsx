@@ -185,16 +185,6 @@ export function CoverageMapCanvas({
           extraCssText:
             "border-radius:8px; box-shadow:0 4px 14px rgba(28,92,171,.25); min-width:170px;",
           textStyle: { color: "#1c5cab", fontSize: 12 },
-          formatter: (params: { componentType: string; name: string }) => {
-            if (params.componentType !== "geo") return "";
-            const node = towns.get(params.name);
-            return card(
-              names[params.name] ?? params.name,
-              node,
-              node ? (coverers.get(node.id) ?? []) : [],
-              allowedTowns.has(params.name),
-            );
-          },
         },
         geo: {
           map: MAP_NAME,
@@ -211,7 +201,21 @@ export function CoverageMapCanvas({
             label: { show: false },
           },
           select: { disabled: true },
-          tooltip: { show: true },
+          // The formatter has to sit on the geo component itself: ECharts does
+          // not pass a geo region to the global tooltip formatter, and falls
+          // back to printing the region's id, the bare GEOID.
+          tooltip: {
+            show: true,
+            formatter: (params: { name: string }) => {
+              const node = towns.get(params.name);
+              return card(
+                names[params.name] ?? params.name,
+                node,
+                node ? (coverers.get(node.id) ?? []) : [],
+                allowedTowns.has(params.name),
+              );
+            },
+          },
           regions,
         },
       } as never,
