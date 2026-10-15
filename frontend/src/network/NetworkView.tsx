@@ -40,12 +40,12 @@ import {
   buildGraph,
   buildTopicMatrix,
   neighbours,
+  placeAllowed,
   rampFor,
 } from "./graph";
+import { CoverageMapCanvas, MAP_FILLS } from "./CoverageMapCanvas";
 import { FlowCanvas } from "./FlowCanvas";
 import { type BuiltFlow, FLOW_COLOURS, buildFlow } from "./flow";
-import { GeoNetworkCanvas } from "./GeoNetworkCanvas";
-import { geoPositions } from "./geoLayout";
 import { NetworkCanvas } from "./NetworkCanvas";
 import "./network.css";
 
@@ -191,12 +191,18 @@ export function NetworkView({ tabs, visible }: Props) {
       .slice(0, 8);
   }, [query, graph.nodes]);
 
-  const positions = useMemo(
-    () => (geo ? geoPositions(graph, geo.municipalities, geo.counties) : new Map()),
-    [graph, geo],
-  );
   const placeNames = useMemo(() => (geo ? displayNames(geo.municipalities) : {}), [geo]);
-  const homeless = graph.nodes.filter((n) => n.kind === "outlet" && !n.outlet?.home_geoid);
+  // Towns the place and county filters keep, so the map can tell "no story
+  // under these filters" from "left out by them".
+  const allowedTowns = useMemo(
+    () =>
+      new Set(
+        (data?.places ?? [])
+          .filter((place) => place.kind === "town" && placeAllowed(place, controls))
+          .map((place) => place.geoid),
+      ),
+    [data, controls],
+  );
 
   const stats = graph.stats;
   const look = controls.look;
@@ -392,12 +398,11 @@ export function NetworkView({ tabs, visible }: Props) {
         {view === "map" && (
           <div className="nw-canvas-wrap">
             {geo ? (
-              <GeoNetworkCanvas
+              <CoverageMapCanvas
                 graph={graph}
-                look={look}
                 boundaries={geo.boundaries}
-                positions={positions}
                 names={placeNames}
+                allowedTowns={allowedTowns}
                 selectedId={selectedId}
                 visible={visible}
                 onSelect={setSelectedId}
@@ -405,35 +410,30 @@ export function NetworkView({ tabs, visible }: Props) {
             ) : (
               <div className="nw-empty">Loading the map…</div>
             )}
-            {geo && data && graph.links.length === 0 && (
-              <div className="nw-empty">
-                Nothing matches these filters. Loosen a toggle on the left.
-              </div>
-            )}
             <div className="nw-legend">
-              {LEGEND.filter(
-                (entry) => entry.label !== "No tagged story" || controls.places.deserts,
-              ).map((entry) => (
-                <div key={entry.label}>
-                  <i
-                    className={entry.shape === "diamond" ? "is-diamond" : ""}
-                    style={{
-                      background:
-                        look.colourBy === "coverage" && entry.label.includes("outlet")
-                          ? NODE_COLOURS.neutralOutlet
-                          : entry.colour,
-                    }}
-                  />
-                  {entry.label}
+              <div className="nw-legend-ramp">
+                <span>fewer</span>
+                <b />
+                <span>more stories</span>
+              </div>
+              <div>
+                <i style={{ background: MAP_FILLS.none, outline: "1px solid #5a5a54" }} />
+                No story under these filters
+              </div>
+              {controls.places.deserts && (
+                <div>
+                  <i style={{ background: NODE_COLOURS.desert, outline: "1px solid #5a5a54" }} />
+                  No tagged story
                 </div>
-              ))}
+              )}
+              <div>
+                <i style={{ background: MAP_FILLS.filtered, outline: "1px solid #5a5a54" }} />
+                Left out by a place or county filter
+              </div>
               <p>
-                Outlets sit at their home town; each line runs to a place they wrote about. Hover
-                a town or outlet to focus it; click for its stories. Drag to pan, scroll to zoom.
-                {homeless.length > 0 &&
-                  ` ${homeless.map((n) => n.name).join(", ")} ${
-                    homeless.length === 1 ? "has no home town and sits" : "have no home town and sit"
-                  } offshore.`}
+                Each town is shaded by stories from the outlets, scopes and topics chosen on the
+                left; a story three outlets ran counts three times. Hover a town for who covers it,
+                click for its stories. Drag to pan, scroll to zoom.
               </p>
             </div>
           </div>
