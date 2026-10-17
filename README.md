@@ -316,6 +316,8 @@ There is a test pinning both.
 .venv/bin/mypy src main.py
 ```
 
+`scripts/audit_network_counts.sh` checks every count the Network tab shows against the database, for a fixed set of filter scenarios (one outlet, one topic, one county, mentions, a link minimum…): each place and outlet, the stories in view, the Topics matrix, the counts beside the filters, and the drawer's story lists. It needs the API running on :8765. Every number in the tab counts distinct stories in view, never a sum over links, so a story three outlets ran, or one about two towns, counts once.
+
 The suite runs entirely offline.
 Node functions that would call the API are exercised through their routing logic and injected fakes.
 `conftest.py` sets a dummy key and blanks the ArcGIS variables before any `src` import, since `Settings` is built at import time.

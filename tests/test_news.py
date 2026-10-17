@@ -1006,3 +1006,24 @@ def test_ask_no_story_map_makes_the_empty_places_stand_out(
     _, _, spec = news_fetch.news_place_ranking(store, order="none")
     assert spec.renderer.zero_style == "alert"
     assert spec.layer.values["2302945000"] == 0  # Machias, drawn as an absence
+
+
+def test_network_links_name_their_stories(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    # The interface counts the union of these, so a story two outlets ran
+    # about two towns is one story everywhere; the indexes must be exact.
+    _seed(store, gazetteer)
+    result = query.network(store, municipalities=municipalities, county_names={})
+    ids = result["story_ids"]
+    assert len(ids) == len(set(ids))
+    for link in result["links"] + result["county_links"]:
+        assert len(link["groups"]) == link["stories"]
+        assert all(0 <= i < len(ids) for i in link["groups"])
+    syndicated = {
+        ids[i]
+        for link in result["links"]
+        if link["target"] == "p:2301904000"
+        for i in link["groups"]
+    }
+    assert len(syndicated) == 1  # both outlets' Bangor links point at the one story

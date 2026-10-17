@@ -154,6 +154,12 @@ export interface BuiltGraph {
   nodes: GraphNode[];
   links: GraphLink[];
   stats: GraphStats;
+  /** The stories behind each node, as indexes into NetworkData.story_ids. */
+  groupsOf: Map<string, Set<number>>;
+  /** Each story's main topic. */
+  topicOf: Map<number, string>;
+  /** Every story in view: run by a shown outlet, about a shown place. */
+  inView: Set<number>;
 }
 
 export function placeAllowed(place: NetworkPlace, controls: NetworkControls): boolean {
@@ -198,40 +204,73 @@ export function rampFor(value: number, breaks: number[]): string {
   return COVERAGE_RAMP[Math.max(0, Math.min(slot, COVERAGE_RAMP.length - 1))];
 }
 
+/**
+ * The stories behind one link row. Payloads from before story indexes carry
+ * only a count, so each such row gets ids of its own: counts then add up as
+ * they used to, rather than collapsing to nothing.
+ */
+function rowGroups(link: { groups?: number[]; stories: number }, row: number): number[] {
+  if (link.groups) return link.groups;
+  return Array.from({ length: link.stories }, (_, k) => -(row * 100_000 + k + 1));
+}
+
+/**
+ * Nodes and links for the filters, every count a number of distinct stories.
+ *
+ * A story is in view when a shown outlet ran it, its scope and main topic are
+ * shown, and it is about a shown place (as main subject, or also as a mention
+ * when mentions are on). Counts are the size of a set of stories, never a sum
+ * of link counts: a story three outlets ran is on three links and counts once
+ * at its town, and a story about two towns counts once for its outlet.
+ */
 export function buildGraph(data: NetworkData, controls: NetworkControls): BuiltGraph {
   const outletById = new Map(data.outlets.map((o) => [o.id, o]));
   const placeById = new Map(data.places.map((p) => [p.id, p]));
 
-  // Aggregate role/scope-split links into one weighted link per pair.
-  const pairTotals = new Map<string, number>();
-  for (const link of data.links) {
-    if (link.role === "mentioned" && !controls.links.mentions) continue;
-    if (!controls.links.scopes[link.scope]) continue;
-    if (!topicAllowed(link.topic, controls)) continue;
+  // The filtered link rows, merged into one story set per outlet-place pair.
+  const pairGroups = new Map<string, Set<number>>();
+  const topicOf = new Map<number, string>();
+  data.links.forEach((link, row) => {
+    if (link.role === "mentioned" && !controls.links.mentions) return;
+    if (!controls.links.scopes[link.scope]) return;
+    if (!topicAllowed(link.topic, controls)) return;
     const outlet = outletById.get(link.source);
     const place = placeById.get(link.target);
-    if (!outlet || !place) continue;
-    if (!outletAllowed(outlet, controls) || !placeAllowed(place, controls)) continue;
+    if (!outlet || !place) return;
+    if (!outletAllowed(outlet, controls) || !placeAllowed(place, controls)) return;
     const key = `${link.source}\u0000${link.target}`;
-    pairTotals.set(key, (pairTotals.get(key) ?? 0) + link.stories);
-  }
+    const set = pairGroups.get(key) ?? new Set<number>();
+    for (const group of rowGroups(link, row)) {
+      set.add(group);
+      topicOf.set(group, link.topic);
+    }
+    pairGroups.set(key, set);
+  });
 
   const links: GraphLink[] = [];
-  const weight = new Map<string, number>();
-  for (const [key, value] of pairTotals) {
-    if (value < controls.links.minStories) continue;
+  const groupsOf = new Map<string, Set<number>>();
+  const inView = new Set<number>();
+  const add = (id: string, groups: Set<number>) => {
+    const set = groupsOf.get(id) ?? new Set<number>();
+    for (const group of groups) set.add(group);
+    groupsOf.set(id, set);
+  };
+  for (const [key, groups] of pairGroups) {
+    if (groups.size < controls.links.minStories) continue;
     const [source, target] = key.split("\u0000");
-    links.push({ source, target, value });
-    weight.set(source, (weight.get(source) ?? 0) + value);
-    weight.set(target, (weight.get(target) ?? 0) + value);
+    links.push({ source, target, value: groups.size });
+    add(source, groups);
+    add(target, groups);
+    for (const group of groups) inView.add(group);
   }
+  const valueOf = (id: string) => groupsOf.get(id)?.size ?? 0;
 
   const nodes: GraphNode[] = [];
   const regionFiltered = controls.counties.length > 0;
 
   for (const outlet of data.outlets) {
     if (!outletAllowed(outlet, controls)) continue;
-    const value = weight.get(outlet.id) ?? 0;
+    const value = valueOf(outlet.id);
     // Under a county filter an outlet with nothing there is noise, not signal.
     if (regionFiltered && value === 0) continue;
     nodes.push({
@@ -252,14 +291,12 @@ export function buildGraph(data: NetworkData, controls: NetworkControls): BuiltG
     });
   }
 
-  const linkedPlaceValues = data.places
-    .map((p) => weight.get(p.id) ?? 0)
-    .filter((value) => value > 0);
+  const linkedPlaceValues = data.places.map((p) => valueOf(p.id)).filter((value) => value > 0);
   const breaks = quantileBreaks(linkedPlaceValues);
 
   for (const place of data.places) {
     if (!placeAllowed(place, controls)) continue;
-    const value = weight.get(place.id) ?? 0;
+    const value = valueOf(place.id);
     const desert = value === 0;
     if (desert && !(controls.places.deserts && place.kind === "town")) continue;
     nodes.push({
@@ -284,10 +321,51 @@ export function buildGraph(data: NetworkData, controls: NetworkControls): BuiltG
     places: nodes.filter((n) => n.kind === "town" || n.kind === "county").length,
     deserts: nodes.filter((n) => n.kind === "desert").length,
     links: links.length,
-    stories: links.reduce((sum, link) => sum + link.value, 0),
+    stories: inView.size,
   };
 
-  return { nodes, links, stats };
+  return { nodes, links, stats, groupsOf, topicOf, inView };
+}
+
+/** A node's stories by main topic, largest first. They add up to its value. */
+export function topicCounts(graph: BuiltGraph, id: string): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const group of graph.groupsOf.get(id) ?? []) {
+    const topic = graph.topicOf.get(group) ?? "unclassified";
+    counts.set(topic, (counts.get(topic) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+export interface FacetCounts {
+  /** Stories in view per topic, as if that topic were shown. */
+  topics: Map<string, number>;
+  /** Stories in view per outlet, as if that outlet were shown. */
+  outlets: Map<string, number>;
+}
+
+/**
+ * The numbers beside each filter choice: what that choice would show, under
+ * every other filter. A topic's count ignores only the topic list; an outlet's
+ * ignores only the outlet choices. So a hidden topic still says what showing
+ * it would add, and every count matches the views once it is chosen.
+ */
+export function facetCounts(data: NetworkData, controls: NetworkControls): FacetCounts {
+  const allTopics = buildGraph(data, { ...controls, hiddenTopics: [] });
+  const topics = new Map<string, number>();
+  for (const group of allTopics.inView) {
+    const topic = allTopics.topicOf.get(group) ?? "unclassified";
+    topics.set(topic, (topics.get(topic) ?? 0) + 1);
+  }
+  const allOutlets = buildGraph(data, {
+    ...controls,
+    outlets: { on: true, statewide: true, local: true, hidden: [] },
+  });
+  const outlets = new Map<string, number>();
+  for (const outlet of data.outlets) {
+    outlets.set(outlet.id, allOutlets.groupsOf.get(outlet.id)?.size ?? 0);
+  }
+  return { topics, outlets };
 }
 
 /** Neighbours of a node in the built graph, heaviest first. */
@@ -328,44 +406,39 @@ export interface TopicMatrix {
 }
 
 /**
- * Outlet x topic: what each newsroom published, by each story's main topic.
+ * Outlet x topic: what each newsroom published that is in view, by each
+ * story's main topic.
  *
- * Counted from ``outlet_topics``, never from links: a link exists per place,
- * so summing links would count a story about two towns twice. The outlet and
- * scope filters apply; the region filter does not, because these counts
- * include stories with no tagged place.
+ * Counted from the same stories as the graph and the map, so an outlet's row
+ * adds up to its count everywhere else, and a column to the stories in view
+ * with that topic. Every filter applies, the place and county filters
+ * included: a story is in view only when it is about a place that is shown.
  */
-export function buildTopicMatrix(data: NetworkData, controls: NetworkControls): TopicMatrix {
+export function buildTopicMatrix(
+  data: NetworkData,
+  controls: NetworkControls,
+  graph: BuiltGraph = buildGraph(data, controls),
+): TopicMatrix {
+  const inScope = new Map<string, number>();
+  for (const group of graph.inView) {
+    const topic = graph.topicOf.get(group) ?? "unclassified";
+    inScope.set(topic, (inScope.get(topic) ?? 0) + 1);
+  }
   const columns: MatrixColumn[] = data.topics
     .filter((topic) => topicAllowed(topic.id, controls))
-    .map((topic) => ({
-      ...topic,
-      inScope: Object.entries(topic.by_scope).reduce(
-        (sum, [scope, n]) => sum + (controls.links.scopes[scope as StoryScope] ? (n ?? 0) : 0),
-        0,
-      ),
-    }));
-  const shown = new Set(columns.map((c) => c.id));
-
-  const counts = new Map<string, Map<string, number>>();
-  for (const entry of data.outlet_topics) {
-    if (!shown.has(entry.topic) || !controls.links.scopes[entry.scope]) continue;
-    const row = counts.get(entry.source) ?? new Map<string, number>();
-    row.set(entry.topic, (row.get(entry.topic) ?? 0) + entry.stories);
-    counts.set(entry.source, row);
-  }
+    .map((topic) => ({ ...topic, inScope: inScope.get(topic.id) ?? 0 }));
 
   const rows: MatrixRow[] = [];
   for (const outlet of data.outlets) {
     if (!outletAllowed(outlet, controls)) continue;
-    const row = counts.get(outlet.id);
-    const total = row ? [...row.values()].reduce((a, b) => a + b, 0) : 0;
+    const counts = new Map(topicCounts(graph, outlet.id));
+    const total = [...counts.values()].reduce((a, b) => a + b, 0);
     if (total === 0) continue;
     rows.push({
       outlet,
       total,
       cells: columns.map((column) => {
-        const count = row?.get(column.id) ?? 0;
+        const count = counts.get(column.id) ?? 0;
         return { topic: column.id, count, share: count / total };
       }),
     });

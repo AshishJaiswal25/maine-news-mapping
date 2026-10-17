@@ -13,11 +13,20 @@
 import { useMemo, useState, type ReactNode } from "react";
 
 import type { NetworkData, StoryScope } from "../api/types";
-import { DEFAULT_CONTROLS, NODE_COLOURS, type NetworkControls, SCOPES, SCOPE_LABEL } from "./graph";
+import {
+  DEFAULT_CONTROLS,
+  type FacetCounts,
+  NODE_COLOURS,
+  type NetworkControls,
+  SCOPES,
+  SCOPE_LABEL,
+} from "./graph";
 
 interface Props {
   data: NetworkData | null;
   controls: NetworkControls;
+  /** What each outlet and topic choice would show, under the other filters. */
+  facets: FacetCounts | null;
   onChange: (next: NetworkControls) => void;
   header: ReactNode;
 }
@@ -128,7 +137,7 @@ function SubRow({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function ControlsPanel({ data, controls, onChange, header }: Props) {
+export function ControlsPanel({ data, controls, facets, onChange, header }: Props) {
   const [outletListOpen, setOutletListOpen] = useState(false);
   const set = (patch: (draft: NetworkControls) => void) => {
     const next: NetworkControls = structuredClone(controls);
@@ -146,13 +155,8 @@ export function ControlsPanel({ data, controls, onChange, header }: Props) {
   );
   const outlets = data?.outlets ?? [];
   const topics = data?.topics ?? [];
-  // Counts follow the scope chips, so the list never promises stories the
-  // views will then filter out.
-  const inScope = (byScope: Partial<Record<StoryScope, number>>) =>
-    Object.entries(byScope).reduce(
-      (sum, [scope, n]) => sum + (controls.links.scopes[scope as StoryScope] ? (n ?? 0) : 0),
-      0,
-    );
+  // Each count is what that choice shows under every other filter: the same
+  // distinct stories the graph, map, table and topics count once it is on.
   const shownTopics = topics.filter((t) => !controls.hiddenTopics.includes(t.id)).length;
 
   return (
@@ -233,7 +237,7 @@ export function ControlsPanel({ data, controls, onChange, header }: Props) {
                       }}
                     />
                     <span>{outlet.domain}</span>
-                    <em>{outlet.stories}</em>
+                    <em>{facets?.outlets.get(outlet.id) ?? 0}</em>
                   </label>
                 );
               })}
@@ -357,7 +361,7 @@ export function ControlsPanel({ data, controls, onChange, header }: Props) {
                     }
                   />
                   <span>{topic.label}</span>
-                  <em>{inScope(topic.by_scope)}</em>
+                  <em>{facets?.topics.get(topic.id) ?? 0}</em>
                 </label>
               );
             })}

@@ -275,6 +275,12 @@ def network(
     exactly one role per place, one scope and one main topic, so summing link
     rows over any of those never counts a story twice.
 
+    Each link also lists its stories, as indexes into ``story_ids``. Counts
+    across links cannot be summed: a story three outlets ran is on three
+    links, and a story about two towns is on two. With the indexes, the
+    interface counts the union, so every number it shows is distinct stories,
+    and the drawer can list exactly the stories behind a count.
+
     ``outlet_topics`` is what each outlet published, by main topic and scope,
     whether or not a place was tagged. It is counted from the stories rather
     than summed from links, which would count a story about two towns twice.
@@ -377,6 +383,9 @@ def network(
         for geoid, name in sorted(county_names.items())
     ]
 
+    story_ids = sorted({g for groups in link_groups.values() for g in groups})
+    index_of = {group_id: i for i, group_id in enumerate(story_ids)}
+
     links = [
         {
             "source": f"o:{domain}",
@@ -385,6 +394,7 @@ def network(
             "scope": scope,
             "topic": topic,
             "stories": len(groups),
+            "groups": sorted(index_of[g] for g in groups),
         }
         for (domain, geoid, role, scope, topic), groups in sorted(link_groups.items())
     ]
@@ -424,9 +434,11 @@ def network(
                 "scope": scope,
                 "topic": topic,
                 "stories": len(groups),
+                "groups": sorted(index_of[g] for g in groups),
             }
             for (domain, county, role, scope, topic), groups in sorted(county_groups.items())
         ],
+        "story_ids": story_ids,
         "topics": topics,
         "outlet_topics": [
             {"source": f"o:{domain}", "topic": topic, "scope": scope, "stories": len(groups)}

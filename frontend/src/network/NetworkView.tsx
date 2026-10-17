@@ -33,15 +33,16 @@ import {
   COVERAGE_RAMP,
   DEFAULT_CONTROLS,
   type GraphNode,
-  type MatrixRow,
   NODE_COLOURS,
   type NetworkControls,
   type TopicMatrix,
   buildGraph,
   buildTopicMatrix,
+  facetCounts,
   neighbours,
   placeAllowed,
   rampFor,
+  topicCounts,
 } from "./graph";
 import { CoverageMapCanvas, MAP_FILLS } from "./CoverageMapCanvas";
 import { FlowCanvas } from "./FlowCanvas";
@@ -172,8 +173,17 @@ export function NetworkView({ tabs, visible }: Props) {
             nodes: [],
             links: [],
             stats: { outlets: 0, places: 0, deserts: 0, links: 0, stories: 0 },
+            groupsOf: new Map(),
+            topicOf: new Map(),
+            inView: new Set(),
           },
     [data, controls],
+  );
+  // The counts beside each filter choice, under every other filter.
+  const facets = useMemo(() => (data ? facetCounts(data, controls) : null), [data, controls]);
+  const storyIndex = useMemo(
+    () => new Map((data?.story_ids ?? []).map((id, index) => [id, index])),
+    [data],
   );
   const selected = graph.nodes.find((node) => node.id === selectedId) ?? null;
 
@@ -223,8 +233,9 @@ export function NetworkView({ tabs, visible }: Props) {
     [data, controls, countyNames],
   );
   const matrix: TopicMatrix = useMemo(
-    () => (data ? buildTopicMatrix(data, controls) : { columns: [], rows: [], breaks: [] }),
-    [data, controls],
+    () =>
+      data ? buildTopicMatrix(data, controls, graph) : { columns: [], rows: [], breaks: [] },
+    [data, controls, graph],
   );
   const topicsById = useMemo(
     () => new Map((data?.topics ?? []).map((topic) => [topic.id, topic])),
@@ -256,7 +267,13 @@ export function NetworkView({ tabs, visible }: Props) {
 
   return (
     <div className="network-root" style={{ display: visible ? undefined : "none" }}>
-      <ControlsPanel data={data} controls={controls} onChange={setControls} header={header} />
+      <ControlsPanel
+        data={data}
+        controls={controls}
+        facets={facets}
+        onChange={setControls}
+        header={header}
+      />
 
       <main className="nw-stage">
         <div className="nw-toolbar">
@@ -470,7 +487,9 @@ export function NetworkView({ tabs, visible }: Props) {
           node={selected}
           related={neighbours(graph, selected.id)}
           includeMentioned={controls.links.mentions}
-          topicRow={matrix.rows.find((row) => row.outlet.id === selected.id)}
+          inView={graph.groupsOf.get(selected.id)}
+          storyIndex={storyIndex}
+          topics={topicCounts(graph, selected.id)}
           topicsById={topicsById}
           onSelect={setSelectedId}
           onFocusTopic={focusTopic}
@@ -533,7 +552,9 @@ function DetailDrawer({
   node,
   related,
   includeMentioned,
-  topicRow,
+  inView,
+  storyIndex,
+  topics,
   topicsById,
   onSelect,
   onFocusTopic,
@@ -542,8 +563,11 @@ function DetailDrawer({
   node: GraphNode;
   related: { node: GraphNode; value: number }[];
   includeMentioned: boolean;
-  /** The outlet's row of the topic matrix, under the same filters. */
-  topicRow: MatrixRow | undefined;
+  /** The stories behind this node's count, as indexes into story_ids. */
+  inView: Set<number> | undefined;
+  storyIndex: Map<string, number>;
+  /** This node's stories in view by main topic; they add up to its count. */
+  topics: [string, number][];
   topicsById: Map<string, NetworkTopic>;
   onSelect: (id: string) => void;
   onFocusTopic: (outletId: string, topic: string) => void;
@@ -556,7 +580,8 @@ function DetailDrawer({
     setStories(null);
     if (!placeGeoid) return;
     let cancelled = false;
-    fetchNewsStories(placeGeoid, "about", includeMentioned)
+    // Every story about the place, so the filter below never works on a page.
+    fetchNewsStories(placeGeoid, "about", includeMentioned, 1000)
       .then((result) => !cancelled && setStories(result))
       .catch(() => undefined);
     return () => {
@@ -566,18 +591,22 @@ function DetailDrawer({
 
   const outlet = node.outlet;
   const topicName = (id: string | null) => (id ? (topicsById.get(id)?.short ?? id) : null);
-  const outletTopics = (topicRow?.cells ?? [])
-    .filter((cell) => cell.count > 0)
-    .sort((a, b) => b.count - a.count);
-  // A place's topic mix, from its own story list: distinct stories, exact.
-  const placeTopics = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const story of stories?.stories ?? []) {
-      const key = story.topic ?? "unclassified";
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [stories]);
+  // The place's stories under the filters: exactly the stories behind its
+  // count, so the list, its length and the topic mix agree with the views.
+  const shownStories = useMemo(
+    () =>
+      (stories?.stories ?? []).filter((story) => {
+        const index = storyIndex.get(story.group_id);
+        return index !== undefined && (inView?.has(index) ?? false);
+      }),
+    [stories, storyIndex, inView],
+  );
+  const outletTopics = topics.map(([topic, count]) => ({
+    topic,
+    count,
+    share: node.value ? count / node.value : 0,
+  }));
+  const placeTopics = topics;
   const kindLabel =
     node.kind === "outlet"
       ? outlet?.reach === "statewide"
@@ -622,7 +651,7 @@ function DetailDrawer({
         {outlet && (
           <div>
             <strong>{outlet.stories}</strong>
-            <span>stories in this period</span>
+            <span>copies in the window, before filters</span>
           </div>
         )}
       </div>
@@ -681,11 +710,14 @@ function DetailDrawer({
               ))}
             </p>
           )}
-          {stories && stories.total === 0 && (
-            <p className="nw-meta">No tagged story about this place in the indexed outlets.</p>
+          {stories && shownStories.length === 0 && (
+            <p className="nw-meta">No story about this place under these filters.</p>
+          )}
+          {shownStories.length > 30 && (
+            <p className="nw-meta">The newest 30 of {shownStories.length}.</p>
           )}
           <ul className="nw-stories">
-            {stories?.stories.slice(0, 30).map((story) => (
+            {shownStories.slice(0, 30).map((story) => (
               <li key={story.group_id}>
                 <a href={story.url} target="_blank" rel="noreferrer">
                   {story.title}
@@ -1048,10 +1080,10 @@ function TopicMatrixView({
           </div>
         )}
         <p className="nw-caveat">
-          Each story counts once, under its main topic. Outlet, scope and topic filters apply; the
-          region filter does not, because these counts include stories with no tagged place. Column
-          figures are distinct stories across all outlets. Click a cell to see that outlet&apos;s
-          stories on that topic in the graph.
+          Each story counts once, under its main topic, and only when it is in view: every filter
+          on the left applies, places and counties included, so a row adds up to the outlet&apos;s
+          count in the graph and map. Column figures are distinct stories across all outlets.
+          Click a cell to see that outlet&apos;s stories on that topic in the graph.
         </p>
       </div>
 

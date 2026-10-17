@@ -299,6 +299,8 @@ export interface NetworkLink {
   /** The story's main topic id, or "unclassified". */
   topic: string;
   stories: number;
+  /** The stories themselves, as indexes into NetworkData.story_ids. */
+  groups?: number[];
 }
 
 /** Stories an outlet published about a county, counted once per story. */
@@ -309,6 +311,7 @@ export interface NetworkCountyLink {
   scope: StoryScope;
   topic: string;
   stories: number;
+  groups?: number[];
 }
 
 /** One topic, with its story count split by scope so scope filters stay exact. */
@@ -338,6 +341,8 @@ export interface NetworkData {
   county_links: NetworkCountyLink[];
   topics: NetworkTopic[];
   outlet_topics: NetworkOutletTopic[];
+  /** Story group ids; links refer to stories by index into this list. */
+  story_ids?: string[];
   tagged_groups: number;
   total_groups: number;
   caveat: string;

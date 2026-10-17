@@ -7,8 +7,10 @@ import {
   NODE_COLOURS,
   buildGraph,
   buildTopicMatrix,
+  facetCounts,
   neighbours,
   quantileBreaks,
+  topicCounts,
 } from "./graph";
 
 const data: NetworkData = {
@@ -205,75 +207,182 @@ describe("quantileBreaks", () => {
   });
 });
 
-describe("topics", () => {
-  const withTopics: NetworkData = {
-    ...data,
-    topics: [
-      {
-        id: "government",
-        label: "Local government and elections",
-        short: "Government",
-        covers: "",
-        stories: 4,
-        by_scope: { local: 3, national: 1 },
-      },
-      {
-        id: "sports",
-        label: "Sports and recreation",
-        short: "Sports",
-        covers: "",
-        stories: 1,
-        by_scope: { local: 1 },
-      },
-      { id: "health", label: "Health", short: "Health", covers: "", stories: 0, by_scope: {} },
-    ],
-    outlet_topics: [
-      // bdn ran three local government stories and one about sports.
-      { source: "o:bdn", topic: "government", scope: "local", stories: 3 },
-      { source: "o:bdn", topic: "sports", scope: "local", stories: 1 },
-      { source: "o:bdn", topic: "government", scope: "national", stories: 1 },
-      { source: "o:weekly", topic: "sports", scope: "local", stories: 1 },
-    ],
-  };
+// One fixture where naive sums go wrong: story 0 ran in two outlets and is
+// about two towns, so it sits on four links but is one story everywhere.
+const syndicated: NetworkData = {
+  ...data,
+  places: [
+    ...data.places,
+    {
+      id: "p:brewer",
+      geoid: "2301906000",
+      name: "Brewer",
+      kind: "town",
+      county_geoid: "23019",
+      county: "Penobscot County",
+      muni_type: "city",
+      stories: 1,
+    },
+  ],
+  topics: [
+    { id: "government", label: "Government", short: "Government", covers: "", stories: 3, by_scope: {} },
+    { id: "sports", label: "Sports", short: "Sports", covers: "", stories: 1, by_scope: {} },
+    { id: "health", label: "Health", short: "Health", covers: "", stories: 1, by_scope: {} },
+  ],
+  story_ids: ["s0", "s1", "s2", "s3", "s4"],
+  links: [
+    { source: "o:bdn", target: "p:bangor", role: "primary", scope: "local", topic: "government", stories: 1, groups: [0] },
+    { source: "o:bdn", target: "p:bangor", role: "primary", scope: "local", topic: "sports", stories: 1, groups: [1] },
+    { source: "o:bdn", target: "p:bangor", role: "primary", scope: "national", topic: "health", stories: 1, groups: [3] },
+    { source: "o:bdn", target: "p:brewer", role: "primary", scope: "local", topic: "government", stories: 1, groups: [0] },
+    { source: "o:weekly", target: "p:bangor", role: "primary", scope: "local", topic: "government", stories: 1, groups: [0] },
+    { source: "o:weekly", target: "p:brewer", role: "primary", scope: "local", topic: "government", stories: 1, groups: [0] },
+    { source: "o:weekly", target: "p:machias", role: "primary", scope: "local", topic: "government", stories: 1, groups: [2] },
+    { source: "o:bdn", target: "p:machias", role: "mentioned", scope: "regional", topic: "government", stories: 1, groups: [4] },
+  ],
+};
 
-  it("hides links whose main topic is filtered out", () => {
-    const graph = buildGraph(
-      withTopics,
-      controls((c) => (c.hiddenTopics = ["sports"])),
-    );
-    expect(graph.links.some((l) => l.source === "o:weekly")).toBe(false);
-    expect(graph.links.find((l) => l.target === "p:bangor")?.value).toBe(2);
+const valueOf = (graph: ReturnType<typeof buildGraph>, id: string) =>
+  graph.nodes.find((n) => n.id === id)?.value ?? 0;
+
+describe("distinct stories", () => {
+  it("counts a story once at its town, however many outlets ran it", () => {
+    const graph = buildGraph(syndicated, DEFAULT_CONTROLS);
+    expect(valueOf(graph, "p:bangor")).toBe(2); // s0 and s1, not 3
+    expect(valueOf(graph, "p:brewer")).toBe(1);
   });
 
-  it("counts each outlet's stories by topic within the allowed scopes", () => {
-    const matrix = buildTopicMatrix(withTopics, DEFAULT_CONTROLS);
+  it("counts a story once for its outlet, however many towns it names", () => {
+    const graph = buildGraph(syndicated, DEFAULT_CONTROLS);
+    expect(valueOf(graph, "o:bdn")).toBe(2); // s0 and s1, not 3
+    expect(valueOf(graph, "o:weekly")).toBe(2); // s0 and s2
+    expect(graph.stats.stories).toBe(3);
+  });
+
+  it("keeps link counts per pair", () => {
+    const graph = buildGraph(syndicated, DEFAULT_CONTROLS);
+    const link = (s: string, t: string) =>
+      graph.links.find((l) => l.source === s && l.target === t)?.value;
+    expect(link("o:bdn", "p:bangor")).toBe(2);
+    expect(link("o:weekly", "p:bangor")).toBe(1);
+  });
+
+  it("drops an outlet's stories from every count when it is hidden", () => {
+    const graph = buildGraph(
+      syndicated,
+      controls((c) => (c.outlets.hidden = ["weekly"])),
+    );
+    expect(valueOf(graph, "p:bangor")).toBe(2); // s0 is still bdn's
+    expect(valueOf(graph, "p:machias")).toBe(0); // only weekly covered it
+    expect(graph.stats.stories).toBe(2);
+  });
+
+  it("counts places from the links the minimum keeps", () => {
+    const graph = buildGraph(
+      syndicated,
+      controls((c) => (c.links.minStories = 2)),
+    );
+    expect(graph.links.map((l) => `${l.source}>${l.target}`)).toEqual(["o:bdn>p:bangor"]);
+    expect(valueOf(graph, "p:bangor")).toBe(2);
+    expect(valueOf(graph, "o:weekly")).toBe(0);
+    expect(graph.stats.stories).toBe(2);
+  });
+
+  it("adds mentions and other scopes only when they are switched on", () => {
+    const mentions = buildGraph(
+      syndicated,
+      controls((c) => (c.links.mentions = true)),
+    );
+    expect(valueOf(mentions, "p:machias")).toBe(2);
+    expect(valueOf(mentions, "o:bdn")).toBe(3);
+    const national = buildGraph(
+      syndicated,
+      controls((c) => (c.links.scopes.national = true)),
+    );
+    expect(valueOf(national, "p:bangor")).toBe(3);
+  });
+
+  it("splits a node's count by topic so the parts add up to it", () => {
+    const graph = buildGraph(syndicated, DEFAULT_CONTROLS);
+    for (const node of graph.nodes) {
+      const parts = topicCounts(graph, node.id).reduce((sum, [, n]) => sum + n, 0);
+      expect(parts).toBe(node.value);
+    }
+    expect(topicCounts(graph, "p:bangor")).toEqual([
+      ["government", 1],
+      ["sports", 1],
+    ]);
+  });
+});
+
+describe("filter counts", () => {
+  it("give each topic its count under the other filters, hidden or not", () => {
+    const facets = facetCounts(
+      syndicated,
+      controls((c) => (c.hiddenTopics = ["sports"])),
+    );
+    expect(facets.topics.get("sports")).toBe(1);
+    expect(facets.topics.get("government")).toBe(2); // s0 and s2
+    expect(facets.topics.get("health")).toBeUndefined(); // national is off
+  });
+
+  it("give each outlet its count, shown or not, under the place filters", () => {
+    const facets = facetCounts(
+      syndicated,
+      controls((c) => {
+        c.outlets.hidden = ["weekly"];
+        c.counties = ["23029"];
+      }),
+    );
+    expect(facets.outlets.get("o:weekly")).toBe(1); // s2, about Machias
+    expect(facets.outlets.get("o:bdn")).toBe(0);
+  });
+
+  it("match the graph once the choice is on", () => {
+    const shown = controls(() => undefined);
+    const facets = facetCounts(syndicated, shown);
+    const graph = buildGraph(syndicated, shown);
+    for (const outlet of syndicated.outlets) {
+      expect(facets.outlets.get(outlet.id)).toBe(valueOf(graph, outlet.id));
+    }
+  });
+});
+
+describe("topics", () => {
+  it("counts each outlet's stories in view by main topic", () => {
+    const matrix = buildTopicMatrix(syndicated, DEFAULT_CONTROLS);
     expect(matrix.columns.map((c) => c.id)).toEqual(["government", "sports", "health"]);
-    // National is off by default: its government story is left out of both.
-    expect(matrix.columns[0].inScope).toBe(3);
+    // Distinct stories across outlets: s0 and s2 are government, s1 sports.
+    expect(matrix.columns.map((c) => c.inScope)).toEqual([2, 1, 0]);
     const bdn = matrix.rows.find((r) => r.outlet.id === "o:bdn")!;
-    expect(bdn.total).toBe(4);
-    expect(bdn.cells.map((c) => c.count)).toEqual([3, 1, 0]);
-    expect(bdn.cells[0].share).toBeCloseTo(0.75);
-    // Busiest outlet first.
-    expect(matrix.rows[0].outlet.id).toBe("o:bdn");
+    expect(bdn.total).toBe(2);
+    expect(bdn.cells.map((c) => c.count)).toEqual([1, 1, 0]);
+    expect(bdn.cells[0].share).toBeCloseTo(0.5);
+  });
+
+  it("adds up each row to the outlet's count in the graph", () => {
+    const graph = buildGraph(syndicated, DEFAULT_CONTROLS);
+    const matrix = buildTopicMatrix(syndicated, DEFAULT_CONTROLS, graph);
+    for (const row of matrix.rows) expect(row.total).toBe(valueOf(graph, row.outlet.id));
   });
 
   it("drops hidden topics from the columns and from each row's share", () => {
     const matrix = buildTopicMatrix(
-      withTopics,
+      syndicated,
       controls((c) => (c.hiddenTopics = ["government"])),
     );
     expect(matrix.columns.map((c) => c.id)).toEqual(["sports", "health"]);
     const bdn = matrix.rows.find((r) => r.outlet.id === "o:bdn")!;
     expect(bdn.total).toBe(1);
     expect(bdn.cells[0].share).toBe(1);
+    expect(matrix.rows.some((r) => r.outlet.id === "o:weekly")).toBe(false);
   });
 
-  it("leaves out outlets with nothing in view", () => {
+  it("follows the county filter, like every other view", () => {
     const matrix = buildTopicMatrix(
-      withTopics,
-      controls((c) => (c.hiddenTopics = ["sports", "health"])),
+      syndicated,
+      controls((c) => (c.counties = ["23029"])),
     );
-    expect(matrix.rows.map((r) => r.outlet.id)).toEqual(["o:bdn"]);
+    expect(matrix.rows.map((r) => [r.outlet.id, r.total])).toEqual([["o:weekly", 1]]);
   });
 });

@@ -79,11 +79,13 @@ export async function fetchNewsStories(
   geoid: string,
   view: NewsView,
   includeMentioned: boolean,
+  limit = 200,
 ): Promise<NewsStories> {
   const params = new URLSearchParams({
     geoid,
     view,
     include_mentioned: String(includeMentioned),
+    limit: String(limit),
   });
   return (await unwrap(await fetch(`${BASE}/news/stories?${params}`))) as NewsStories;
 }
