@@ -19,6 +19,7 @@ import MapView from "@arcgis/core/views/MapView";
 import GeoJSONLayer from "@arcgis/core/layers/GeoJSONLayer";
 import esriConfig from "@arcgis/core/config";
 import Graphic from "@arcgis/core/Graphic";
+import Extent from "@arcgis/core/geometry/Extent";
 import Basemap from "@arcgis/core/Basemap";
 import WebTileLayer from "@arcgis/core/layers/WebTileLayer";
 
@@ -70,6 +71,12 @@ interface Props {
   onLevelChange?: (level: SelectedPlace["level"]) => void;
   /** Shows the town search box, which zooms to a town and selects it. */
   searchable?: boolean;
+  /**
+   * GEOIDs an Ask answer is about: the map zooms to them and outlines them.
+   * An empty list is a statewide answer, which puts back the whole state if
+   * an earlier answer had zoomed in. Null leaves the view alone (News map).
+   */
+  focus?: string[] | null;
 }
 
 export function MapPanel({
@@ -79,6 +86,7 @@ export function MapPanel({
   onSelect,
   onLevelChange,
   searchable = false,
+  focus = null,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const townLayerRef = useRef<GeoJSONLayer | null>(null);
@@ -96,6 +104,12 @@ export function MapPanel({
   // Read inside the view's click handler, which is registered once.
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const searchableRef = useRef(searchable);
+  searchableRef.current = searchable;
+  // Bumped by every outline request, so a slow query cannot draw a stale one.
+  const outlineRequestRef = useRef(0);
+  // Whether an Ask answer zoomed in, so a statewide one knows to zoom back out.
+  const zoomedForAnswerRef = useRef(false);
 
   // Build the view once. The empty dependency list is load-bearing: recreating
   // a MapView on re-render leaks WebGL contexts and loses the user's position.
@@ -261,8 +275,9 @@ export function MapPanel({
 
         // One handler for both units: hit-test whichever data layer is visible.
         view.on("click", async (event) => {
-          // A click moves on from a searched town, so its outline goes.
-          view?.graphics.removeAll();
+          // On the News map a click moves on from a searched town, so its
+          // outline goes. In Ask the outline belongs to the answer and stays.
+          if (searchableRef.current) clearOutline();
           const target = layer.visible ? layer : countyLayer;
           if (!view || !target || !onSelectRef.current) return;
           const hit = await view.hitTest(event, { include: [target] });
@@ -384,38 +399,93 @@ export function MapPanel({
     [municipalities, countyNames],
   );
 
-  // The search belongs to the News map; leaving it takes the outline away.
+  function clearOutline() {
+    outlineRequestRef.current += 1;
+    viewRef.current?.graphics.removeAll();
+  }
+
+  /**
+   * Outline towns (10-digit GEOIDs) and counties (5-digit) and zoom to them,
+   * with some room around so the neighbours say where they are.
+   */
+  async function showPlaces(geoids: string[]) {
+    const view = viewRef.current;
+    if (!view) return;
+    const request = ++outlineRequestRef.current;
+    const inList = (ids: string[]) => ids.map((id) => `'${id}'`).join(", ");
+    const towns = geoids.filter((id) => /^\d{10}$/.test(id));
+    const counties = geoids.filter((id) => /^\d{5}$/.test(id));
+    const queries = [
+      towns.length > 0 ? { layer: townLayerRef.current, ids: towns } : null,
+      counties.length > 0 ? { layer: countyLayerRef.current, ids: counties } : null,
+    ].flatMap((query) =>
+      query?.layer
+        ? [
+            query.layer.queryFeatures({
+              where: `geoid IN (${inList(query.ids)})`,
+              returnGeometry: true,
+              outSpatialReference: view.spatialReference,
+            }),
+          ]
+        : [],
+    );
+    const results = await Promise.all(queries).catch(() => []);
+    if (request !== outlineRequestRef.current) return;
+    const geometries = results.flatMap((result) =>
+      result.features.flatMap((feature) => (feature.geometry ? [feature.geometry] : [])),
+    );
+    const extents = geometries.flatMap((geometry) => (geometry.extent ? [geometry.extent] : []));
+    if (extents.length === 0) return;
+
+    view.graphics.removeAll();
+    for (const geometry of geometries) {
+      for (const outline of FOUND_OUTLINES) {
+        view.graphics.add(
+          new Graphic({
+            geometry,
+            symbol: { type: "simple-fill", color: [0, 0, 0, 0], outline } as never,
+          }),
+        );
+      }
+    }
+    const extent = extents.reduce((all: Extent, next) => all.union(next), extents[0].clone());
+    // A lone town gets three times its size; a county, or several places, is
+    // already big enough to show where it sits.
+    const room = towns.length === 1 && counties.length === 0 ? 3 : 1.6;
+    await view.goTo(extent.expand(room), { duration: 900 }).catch(() => undefined);
+  }
+
+  // Switching between the News map and Ask takes the other mode's outline away.
   useEffect(() => {
-    if (!searchable) viewRef.current?.graphics.removeAll();
+    clearOutline();
   }, [searchable]);
 
-  /** Zoom to a searched town, outline it, and open it as a click would. */
-  async function findTown(option: TownOption) {
+  // Each Ask answer: zoom to the places it is about, or back to the whole
+  // state after one that was about a place. Waits for the map to be built.
+  const focusKey = focus === null ? null : focus.join(",");
+  useEffect(() => {
     const view = viewRef.current;
-    const layer = townLayerRef.current;
-    if (!view || !layer || !/^\d+$/.test(option.geoid)) return;
+    if (focusKey === null || !view || municipalities.length === 0) return;
+    if (focusKey === "") {
+      if (!zoomedForAnswerRef.current) return;
+      zoomedForAnswerRef.current = false;
+      clearOutline();
+      // A real Extent: goTo does not autocast a plain object the way the
+      // MapView constructor does, and would quietly stay put.
+      void view.goTo(new Extent(MAINE_EXTENT), { duration: 900 }).catch(() => undefined);
+      return;
+    }
+    zoomedForAnswerRef.current = true;
+    void showPlaces(focusKey.split(","));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey, municipalities]);
+
+  /** Zoom to a searched town, outline it, and open it as a click would. */
+  function findTown(option: TownOption) {
     // A town cannot be seen in the county view, so the map shows towns.
     if (layers.level !== "town") setLayers((state) => ({ ...state, level: "town" }));
     onSelectRef.current?.({ geoid: option.geoid, name: option.name, level: "town" });
-
-    const { features } = await layer.queryFeatures({
-      where: `geoid = '${option.geoid}'`,
-      returnGeometry: true,
-      outSpatialReference: view.spatialReference,
-    });
-    const geometry = features[0]?.geometry;
-    if (!geometry?.extent) return;
-    view.graphics.removeAll();
-    for (const outline of FOUND_OUTLINES) {
-      view.graphics.add(
-        new Graphic({
-          geometry,
-          symbol: { type: "simple-fill", color: [0, 0, 0, 0], outline } as never,
-        }),
-      );
-    }
-    // Some room around the town, so its neighbours say where it is.
-    await view.goTo(geometry.extent.clone().expand(3), { duration: 900 }).catch(() => undefined);
+    void showPlaces([option.geoid]);
   }
 
   const legend = spec
@@ -429,8 +499,8 @@ export function MapPanel({
       {searchable && searchOptions.length > 0 && (
         <TownSearch
           options={searchOptions}
-          onPick={(option) => void findTown(option)}
-          onClear={() => viewRef.current?.graphics.removeAll()}
+          onPick={findTown}
+          onClear={clearOutline}
         />
       )}
 

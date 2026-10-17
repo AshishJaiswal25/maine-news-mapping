@@ -1172,3 +1172,15 @@
 .nw-tooltip strong {
   color: var(--nw-text);
 }
+
+/* Town search in the map view: the county beside the name, and a no-match line. */
+.nw-results small {
+  margin-left: 6px;
+  color: var(--nw-text-3);
+  font-size: 11px;
+}
+.nw-results-empty {
+  padding: 6px 8px;
+  color: var(--nw-text-3);
+  font-size: 12.5px;
+}

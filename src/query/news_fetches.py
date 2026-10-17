@@ -137,6 +137,36 @@ def resolve_county(name: str) -> tuple[str | None, str, str | None]:
     return f"{MAINE_STATE_FIPS}{fips}", _county_name(fips), None
 
 
+# Fetch arguments that name the place a question is about.
+_TOWN_ARGUMENTS = ("place", "municipality")
+_COUNTY_ARGUMENTS = ("county",)
+
+
+def place_focus(arguments_list: list[dict[str, Any]]) -> list[str]:
+    """GEOIDs of the places a set of fetches was asked about, in first-asked order.
+
+    Read from the fetch arguments, never from the model's prose, so the map
+    zooms only where a fetch was actually scoped. A statewide question names no
+    place and gets an empty list, which leaves the map on all of Maine. Names
+    that resolve to nothing are skipped: the fetch's own note already says so.
+    """
+    focus: list[str] = []
+    gazetteer: Gazetteer | None = None
+    for arguments in arguments_list:
+        for key in (*_TOWN_ARGUMENTS, *_COUNTY_ARGUMENTS):
+            name = arguments.get(key)
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if key in _COUNTY_ARGUMENTS:
+                geoid, _, _ = resolve_county(name)
+            else:
+                gazetteer = gazetteer or Gazetteer(_municipalities())
+                geoid, _, _ = resolve_place(gazetteer, name)
+            if geoid and geoid not in focus:
+                focus.append(geoid)
+    return focus
+
+
 def _choropleth(
     title: str,
     town_values: dict[str, int],

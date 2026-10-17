@@ -813,11 +813,30 @@ def test_ask_answer_from_news_carries_the_window_caveat(news_fetch: Any) -> None
     records = [FetchRecord(fetch="news_place_ranking", row_count=2)]
     answer = agent._assemble(_ModelAnswer(text="x"), records, [{"place": "Bangor"}], [spec])
     assert answer.map_spec.kind == "choropleth"
+    # A statewide ranking names no place, so the map stays on all of Maine.
+    assert answer.focus == []
     assert "Sep 30 to Oct 6, 2026" in answer.survey_note.caveat
     assert "No area has been surveyed" not in answer.survey_note.caveat
     # A registry-only answer keeps the registry's own caveat.
     registry = agent._survey_note([FetchRecord(fetch="registry_summary")])
     assert "registry is empty" in registry.caveat
+
+
+def test_ask_focus_is_the_places_the_fetches_were_scoped_to(news_fetch: Any) -> None:
+    focus = news_fetch.place_focus
+    # A town by any fetch's place argument, a county by its county argument.
+    assert focus([{"place": "Bangor"}]) == ["2301904000"]
+    assert focus([{"municipality": "Machias", "days": 30}]) == ["2302945000"]
+    assert focus([{"county": "Hancock"}]) == ["23009"]
+    assert focus([{"place": "Penobscot County"}]) == ["23019"]
+    # Several fetches: each place once, in the order asked.
+    assert focus([{"place": "Brewer"}, {"place": "Bangor"}, {"place": "brewer"}]) == [
+        "2301906000",
+        "2301904000",
+    ]
+    # Statewide and unknown places give nothing to zoom to.
+    assert focus([{}, {"topic": "health"}, {"place": None}]) == []
+    assert focus([{"place": "Atlantis"}, {"county": "Narnia"}]) == []
 
 
 # --- rolling window ------------------------------------------------------------------

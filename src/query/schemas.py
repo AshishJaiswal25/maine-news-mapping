@@ -247,6 +247,13 @@ class Answer(BaseModel):
     map_spec: MapSpec = Field(
         default_factory=lambda: MapSpec.none("No map was produced for this answer.")
     )
+    focus: list[str] = Field(
+        default_factory=list,
+        description=(
+            "GEOIDs of the towns or counties the fetches were scoped to, for the map "
+            "to zoom to. Empty for a statewide question."
+        ),
+    )
     unanswerable_reason: str | None = Field(
         default=None,
         description=(

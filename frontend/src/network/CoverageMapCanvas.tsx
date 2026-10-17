@@ -9,6 +9,9 @@
  *
  * Counts are distinct stories, as in the graph: a story three outlets ran
  * counts once at the place it is about.
+ *
+ * A town picked in the search is zoomed to and outlined, whether or not it
+ * has a story under the filters.
  */
 
 import { useEffect, useMemo, useRef } from "react";
@@ -17,6 +20,9 @@ import { GeoComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 
 import { type BuiltGraph, type GraphNode, NODE_COLOURS, quantileBreaks, rampFor } from "./graph";
+import { type MapFocus, MAX_ZOOM, focusView } from "./mapFocus";
+
+export type { MapFocus };
 
 echarts.use([GeoComponent, TooltipComponent, CanvasRenderer]);
 
@@ -40,6 +46,8 @@ interface Props {
   /** Town GEOIDs the place and county filters keep. */
   allowedTowns: Set<string>;
   selectedId: string | null;
+  /** A town picked in the search, to zoom to and outline. */
+  focus: MapFocus | null;
   visible: boolean;
   onSelect: (id: string | null) => void;
 }
@@ -50,6 +58,7 @@ const escape = (text: string) =>
 const shortDomain = (domain: string) => domain.replace(/\.(com|net|org|tv|biz|me)$/, "");
 
 type Coverer = { node: GraphNode; value: number };
+
 
 /** The hover card, in the News map's white and blue. */
 function card(name: string, node: GraphNode | undefined, coverers: Coverer[], allowed: boolean) {
@@ -90,6 +99,7 @@ export function CoverageMapCanvas({
   names,
   allowedTowns,
   selectedId,
+  focus,
   visible,
   onSelect,
 }: Props) {
@@ -148,6 +158,8 @@ export function CoverageMapCanvas({
       [...towns.values()].filter((n) => n.value > 0).map((n) => n.id),
     );
     const selectedGeoid = selectedId?.startsWith("p:") ? selectedId.slice(2) : null;
+    // A searched town is outlined even when it has no story to open.
+    const outlined = selectedGeoid ?? focus?.geoid ?? null;
 
     const regions = Object.keys(names).map((geoid) => {
       const node = towns.get(geoid);
@@ -158,7 +170,7 @@ export function CoverageMapCanvas({
         : allowedTowns.has(geoid)
           ? MAP_FILLS.none
           : MAP_FILLS.filtered;
-      const selected = geoid === selectedGeoid;
+      const selected = geoid === outlined;
       return {
         name: geoid,
         itemStyle: {
@@ -190,7 +202,7 @@ export function CoverageMapCanvas({
           map: MAP_NAME,
           nameProperty: "geoid",
           roam: true,
-          scaleLimit: { min: 0.8, max: 14 },
+          scaleLimit: { min: 0.8, max: MAX_ZOOM },
           // A degree of longitude is about 71% of a degree of latitude here.
           aspectScale: 0.72,
           layoutCenter: ["50%", "50%"],
@@ -221,7 +233,16 @@ export function CoverageMapCanvas({
       } as never,
       { notMerge: false },
     );
-  }, [towns, coverers, breaks, names, allowedTowns, selectedId, boundaries]);
+  }, [towns, coverers, breaks, names, allowedTowns, selectedId, focus, boundaries]);
+
+  // Zoom to a searched town. Set apart from the option above, which leaves
+  // the reader's own pan and zoom alone when the filters change.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !focus) return;
+    const target = focusView(boundaries, focus.geoid);
+    if (target) chart.setOption({ geo: target } as never);
+  }, [focus, boundaries]);
 
   useEffect(() => {
     if (visible) chartRef.current?.resize();

@@ -91,6 +91,8 @@ export interface Answer {
   rows: Record<string, unknown>[];
   survey_note: SurveyNote;
   map_spec: MapSpec;
+  /** GEOIDs the answer's fetches were scoped to; empty for a statewide question. */
+  focus?: string[];
   unanswerable_reason: string | null;
 }
 

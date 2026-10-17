@@ -23,6 +23,7 @@ import {
 } from "../api/client";
 import type { County, Municipality, NetworkData, NetworkTopic, NewsStories } from "../api/types";
 import { displayNames } from "../map/names";
+import { matchTowns, townOptions } from "../map/townMatch";
 import { ControlsPanel } from "./ControlsPanel";
 import {
   type BuiltGraph,
@@ -37,10 +38,11 @@ import {
   facetCounts,
   neighbours,
   placeAllowed,
+  quantileBreaks,
   rampFor,
   topicCounts,
 } from "./graph";
-import { CoverageMapCanvas, MAP_FILLS } from "./CoverageMapCanvas";
+import { CoverageMapCanvas, MAP_FILLS, type MapFocus } from "./CoverageMapCanvas";
 import { FlowCanvas } from "./FlowCanvas";
 import { type BuiltFlow, FLOW_COLOURS, buildFlow } from "./flow";
 import { NetworkCanvas } from "./NetworkCanvas";
@@ -130,6 +132,8 @@ export function NetworkView({ tabs, visible }: Props) {
   const [controls, setControls] = useState<NetworkControls>(loadControls);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  // The town the map view's search last picked, until the reader clicks the map.
+  const [mapFocus, setMapFocus] = useState<MapFocus | null>(null);
   // Geography for the map view, loaded the first time it opens. The browser
   // has usually cached the boundaries already, from the News map.
   const [geo, setGeo] = useState<{
@@ -199,6 +203,32 @@ export function NetworkView({ tabs, visible }: Props) {
   }, [query, graph.nodes]);
 
   const placeNames = useMemo(() => (geo ? displayNames(geo.municipalities) : {}), [geo]);
+  // In the map view the search finds any town, as on the News map, story or not.
+  const townSearchOptions = useMemo(
+    () =>
+      geo
+        ? townOptions(
+            geo.municipalities,
+            Object.fromEntries(geo.counties.map((county) => [county.geoid, county.name])),
+          )
+        : [],
+    [geo],
+  );
+  const nodeById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph]);
+  const townMatches = useMemo(
+    () => (controls.view === "map" ? matchTowns(townSearchOptions, query) : []),
+    [controls.view, townSearchOptions, query],
+  );
+  const townBreaks = useMemo(
+    () =>
+      quantileBreaks(
+        // The same towns, so the same breaks, as the map's own shading.
+        graph.nodes
+          .filter((n) => (n.kind === "town" || n.kind === "desert") && n.place)
+          .map((n) => n.value),
+      ),
+    [graph],
+  );
   // Towns the place and county filters keep, so the map can tell "no story
   // under these filters" from "left out by them".
   const allowedTowns = useMemo(
@@ -277,12 +307,49 @@ export function NetworkView({ tabs, visible }: Props) {
           <div className="nw-search" style={{ visibility: view === "flow" ? "hidden" : undefined }}>
             <input
               type="search"
-              placeholder="Find an outlet or town…"
+              placeholder={view === "map" ? "Find a town…" : "Find an outlet or town…"}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              aria-label="Find an outlet or town"
+              aria-label={view === "map" ? "Find a town" : "Find an outlet or town"}
             />
-            {matches.length > 0 && (
+            {view === "map" && townMatches.length > 0 && (
+              <ul className="nw-results">
+                {townMatches.map((town) => {
+                  const node = nodeById.get(`p:${town.geoid}`);
+                  const stories = node?.value ?? 0;
+                  return (
+                    <li key={town.geoid}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          // Zoom there; open the drawer only if there is a story to show.
+                          setMapFocus({ geoid: town.geoid, at: Date.now() });
+                          setSelectedId(stories > 0 ? `p:${town.geoid}` : null);
+                          setQuery("");
+                        }}
+                      >
+                        <i
+                          style={{
+                            background: stories > 0 ? rampFor(stories, townBreaks) : MAP_FILLS.none,
+                          }}
+                        />
+                        <span>
+                          {town.name}
+                          {town.county && <small>{town.county}</small>}
+                        </span>
+                        <em>{stories}</em>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {view === "map" && query.trim() !== "" && townMatches.length === 0 && (
+              <ul className="nw-results">
+                <li className="nw-results-empty">No Maine town matches “{query.trim()}”</li>
+              </ul>
+            )}
+            {view !== "map" && matches.length > 0 && (
               <ul className="nw-results">
                 {matches.map((node) => (
                   <li key={node.id}>
@@ -421,8 +488,12 @@ export function NetworkView({ tabs, visible }: Props) {
                 names={placeNames}
                 allowedTowns={allowedTowns}
                 selectedId={selectedId}
+                focus={mapFocus}
                 visible={visible}
-                onSelect={setSelectedId}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setMapFocus(null);
+                }}
               />
             ) : (
               <div className="nw-empty">Loading the map…</div>

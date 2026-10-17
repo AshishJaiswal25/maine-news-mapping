@@ -635,6 +635,7 @@ class QueryAgent:
             rows=rows[: fetches.MAX_ROWS],
             survey_note=self._survey_note(records),
             map_spec=map_spec,
+            focus=news_fetches.place_focus([record.arguments for record in records]),
             unanswerable_reason=model_answer.unanswerable_reason,
         )
 

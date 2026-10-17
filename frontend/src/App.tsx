@@ -335,6 +335,9 @@ export default function App() {
             }}
             onLevelChange={setLevel}
             searchable={mode === "news"}
+            // Ask zooms to the places an answer is about; the News map is the
+            // reader's to move.
+            focus={mode === "news" ? null : (activeTurn?.answer?.focus ?? [])}
           />
         </main>
       </div>
