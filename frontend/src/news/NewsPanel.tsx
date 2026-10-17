@@ -513,10 +513,6 @@ function StoryBreakdown({ rows, total }: { rows: StoryBreakdownRow[]; total: num
           ))}
         </ul>
       </div>
-      <p className="hint">
-        Claude read every story. Only stories about a Maine town or county can be put on the map;
-        the rest are counted here so nothing is silently left out.
-      </p>
     </section>
   );
 }
