@@ -12,7 +12,6 @@ import { rendererFor } from "./applySpec";
 import {
   COLOURS,
   coverageFor,
-  isGoverned,
   legendFor,
   rampColourFor,
   symbolFor,
@@ -93,31 +92,21 @@ describe("coverageFor", () => {
 describe("symbolFor", () => {
   it("hatches not_surveyed rather than shading it", () => {
     // A pale fill on a sequential ramp reads as "almost no coverage".
-    const symbol = symbolFor("not_surveyed", true);
+    const symbol = symbolFor("not_surveyed");
     expect(symbol.style).toBe("forward-diagonal");
   });
 
   it("gives covered and none_found distinct solid fills", () => {
-    expect(symbolFor("covered", true).color).toBe(COLOURS.covered);
-    expect(symbolFor("none_found", true).color).toBe(COLOURS.noneFound);
-    expect(symbolFor("covered", true).style).toBeUndefined();
+    expect(symbolFor("covered").color).toBe(COLOURS.covered);
+    expect(symbolFor("none_found").color).toBe(COLOURS.noneFound);
+    expect(symbolFor("covered").style).toBeUndefined();
   });
 
-  it("marks places with no municipal government with a dashed outline", () => {
-    expect(symbolFor("none_found", false).outline.style).toBe("dash");
-    expect(symbolFor("none_found", true).outline.style).toBeUndefined();
-  });
-});
-
-describe("isGoverned", () => {
-  it("excludes unorganized territory and gores", () => {
-    // These have no selectboard to cover, so they always rank as extreme
-    // deserts for reasons that are structural rather than journalistic.
-    expect(isGoverned("unorganized")).toBe(false);
-    expect(isGoverned("gore")).toBe(false);
-    expect(isGoverned("town")).toBe(true);
-    expect(isGoverned("plantation")).toBe(true);
-    expect(isGoverned("reservation")).toBe(true);
+  it("draws no dashed outlines, which only the unorganized-territory overlay adds", () => {
+    for (const coverage of ["covered", "none_found", "not_surveyed"] as const) {
+      expect(symbolFor(coverage).outline.style).toBeUndefined();
+      expect(symbolFor(coverage, true).outline.style).toBeUndefined();
+    }
   });
 });
 
@@ -142,15 +131,14 @@ describe("rendererFor", () => {
     expect(renderer.uniqueValueInfos).toHaveLength(0);
   });
 
-  it("still emits an entry for an unsurveyed ungoverned place", () => {
-    // Its dashed outline is a fact about Maine, independent of what we surveyed.
+  it("leaves an unsurveyed unorganized place to the default symbol like any town", () => {
+    // The base map stays clean; the overlay toggle is what marks these places.
     const renderer = rendererFor(
       spec({}),
       [municipality("2300100000", "unorganized")],
       note("partial"),
     );
-    expect(renderer.uniqueValueInfos).toHaveLength(1);
-    expect(renderer.uniqueValueInfos[0].symbol.outline.style).toBe("dash");
+    expect(renderer.uniqueValueInfos).toHaveLength(0);
   });
 
   it("grades covered towns when the spec carries class breaks", () => {
@@ -207,11 +195,11 @@ describe("rendererFor", () => {
 
 describe("quiet zero", () => {
   it("draws a measured zero in neutral grey, not alarm red, when the spec asks", () => {
-    expect(symbolFor("none_found", true, true).color).toBe(COLOURS.quietZero);
-    expect(symbolFor("none_found", true).color).toBe(COLOURS.noneFound);
+    expect(symbolFor("none_found", true).color).toBe(COLOURS.quietZero);
+    expect(symbolFor("none_found").color).toBe(COLOURS.noneFound);
   });
 
-  it("keeps the dashed outline for places with no town government", () => {
-    expect(symbolFor("none_found", false, true).outline.style).toBe("dash");
+  it("gives a quiet zero the same plain outline wherever it is", () => {
+    expect(symbolFor("none_found", true).outline).toEqual({ color: COLOURS.quietOutline, width: 0.4 });
   });
 });

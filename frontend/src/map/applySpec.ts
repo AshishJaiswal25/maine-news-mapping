@@ -7,9 +7,9 @@
  * features, and why an answer costs a few kilobytes rather than 400.
  *
  * The mechanism is a unique-value renderer keyed on `geoid`. Maine has 529
- * subdivisions, so an exhaustive per-feature symbol list is small, and it lets
- * a single renderer express both the coverage state (fill) and whether a place
- * has a municipal government (outline) without a second layer.
+ * subdivisions, so an exhaustive per-feature symbol list is small. Places with
+ * no town government are not marked here; the "Unorganized territory" overlay
+ * outlines them when the reader asks for it.
  *
  * Returns plain objects. The SDK autocasts them on assignment, so this file
  * imports nothing from ArcGIS and is testable in a plain Node process.
@@ -23,7 +23,6 @@ import {
   countySymbolFor,
   coverageFor,
   gradedSymbolFor,
-  isGoverned,
   symbolFor,
 } from "./stateColouring";
 
@@ -57,7 +56,7 @@ export function rendererFor(
     return {
       type: "unique-value",
       field: "geoid",
-      defaultSymbol: symbolFor("not_surveyed", true),
+      defaultSymbol: symbolFor("not_surveyed"),
       uniqueValueInfos: Object.entries(categories).map(([geoid, category]) => ({
         value: geoid,
         symbol: desertSymbolFor(category as DesertCategoryId),
@@ -73,17 +72,16 @@ export function rendererFor(
   const uniqueValueInfos: UniqueValueInfo[] = [];
 
   for (const municipality of municipalities) {
-    const governed = isGoverned(municipality.muni_type);
     const coverage = coverageFor(municipality.geoid, values, note.completeness);
 
     // Towns we have nothing to say about are left to the default symbol, which
     // keeps the renderer small and makes the fall-through explicit.
-    if (coverage === "not_surveyed" && governed) continue;
+    if (coverage === "not_surveyed") continue;
 
     const symbol =
       graded && coverage === "covered"
-        ? gradedSymbolFor(values[municipality.geoid] ?? 0, breaks, governed)
-        : symbolFor(coverage, governed, quiet);
+        ? gradedSymbolFor(values[municipality.geoid] ?? 0, breaks)
+        : symbolFor(coverage, quiet);
 
     uniqueValueInfos.push({ value: municipality.geoid, symbol });
   }
@@ -91,7 +89,7 @@ export function rendererFor(
   return {
     type: "unique-value",
     field: "geoid",
-    defaultSymbol: symbolFor("not_surveyed", true),
+    defaultSymbol: symbolFor("not_surveyed"),
     uniqueValueInfos,
   };
 }

@@ -17,7 +17,7 @@
  * SDK autocasts these plain objects when they are assigned to layer.renderer.
  */
 
-import type { MapSpec, Municipality, SurveyNote } from "../api/types";
+import type { MapSpec, SurveyNote } from "../api/types";
 
 export type Coverage = "covered" | "none_found" | "not_surveyed";
 
@@ -82,49 +82,30 @@ export function coverageFor(
   return value > 0 ? "covered" : "none_found";
 }
 
-/**
- * Places with no municipal government get a distinct outline.
- *
- * Maine's unorganized territories and gores have no selectboard, no town
- * meeting, and no budget hearing to report on, so they will always rank as
- * extreme deserts for structural reasons. Marking them keeps that visible as a
- * fact about Maine's organisation rather than about journalism.
- */
-export function isGoverned(muniType: Municipality["muni_type"]): boolean {
-  return muniType !== "unorganized" && muniType !== "gore";
-}
-
-function outlineFor(governed: boolean, partial = false) {
-  if (partial) return { color: COLOURS.partialOutline, width: 1.6 };
-  return governed
-    ? { color: COLOURS.outline, width: 0.5 }
-    : { color: COLOURS.ungovernedOutline, width: 1.2, style: "dash" };
+// The base map draws every place with the same thin outline, so it stays
+// clean. Places with no town government are marked only when the reader turns
+// on the "Unorganized territory" overlay, which brings its own dashed outline.
+function outlineFor(partial = false) {
+  return partial
+    ? { color: COLOURS.partialOutline, width: 1.6 }
+    : { color: COLOURS.outline, width: 0.5 };
 }
 
 /** The fill and outline for a measured zero, alarming or quiet. */
-function zeroSymbol(governed: boolean, quiet: boolean, partial = false): Symbol {
+function zeroSymbol(quiet: boolean, partial = false): Symbol {
   if (!quiet) {
-    return {
-      type: "simple-fill",
-      color: COLOURS.noneFound,
-      outline: outlineFor(governed, partial),
-    };
+    return { type: "simple-fill", color: COLOURS.noneFound, outline: outlineFor(partial) };
   }
   return {
     type: "simple-fill",
     color: COLOURS.quietZero,
-    outline:
-      governed && !partial
-        ? { color: COLOURS.quietOutline, width: 0.4 }
-        : outlineFor(governed, partial),
+    outline: partial ? outlineFor(partial) : { color: COLOURS.quietOutline, width: 0.4 },
   };
 }
 
 /** Outline for a graded fill: a surface-coloured gap, unless a state needs marking. */
-function gradedOutline(governed: boolean, partial = false) {
-  return governed && !partial
-    ? { color: COLOURS.fillGap, width: 0.6 }
-    : outlineFor(governed, partial);
+function gradedOutline(partial = false) {
+  return partial ? outlineFor(partial) : { color: COLOURS.fillGap, width: 0.6 };
 }
 
 /** Symbol for a county, whose only extra state is partial survey coverage. */
@@ -140,32 +121,32 @@ export function countySymbolFor(
       type: "simple-fill",
       color: COLOURS.notSurveyed,
       style: "forward-diagonal",
-      outline: outlineFor(true, false),
+      outline: outlineFor(),
     };
   }
-  if (coverage === "none_found") return zeroSymbol(true, quiet, partial);
+  if (coverage === "none_found") return zeroSymbol(quiet, partial);
   if (breaks.length > 0) {
     return {
       type: "simple-fill",
       color: rampColourFor(value, breaks),
-      outline: gradedOutline(true, partial),
+      outline: gradedOutline(partial),
     };
   }
-  return { type: "simple-fill", color: COLOURS.covered, outline: outlineFor(true, partial) };
+  return { type: "simple-fill", color: COLOURS.covered, outline: outlineFor(partial) };
 }
 
 /** The symbol for a town in a given state. */
-export function symbolFor(coverage: Coverage, governed: boolean, quiet = false): Symbol {
+export function symbolFor(coverage: Coverage, quiet = false): Symbol {
   if (coverage === "not_surveyed") {
     return {
       type: "simple-fill",
       color: COLOURS.notSurveyed,
       style: "forward-diagonal",
-      outline: outlineFor(governed),
+      outline: outlineFor(),
     };
   }
-  if (coverage === "none_found") return zeroSymbol(governed, quiet);
-  return { type: "simple-fill", color: COLOURS.covered, outline: outlineFor(governed) };
+  if (coverage === "none_found") return zeroSymbol(quiet);
+  return { type: "simple-fill", color: COLOURS.covered, outline: outlineFor() };
 }
 
 /** The ramp colour for a value, given ascending class-break upper bounds. */
@@ -177,11 +158,11 @@ export function rampColourFor(value: number, breaks: number[]): string {
 }
 
 /** Graded symbol for a choropleth, where a value's magnitude carries meaning. */
-export function gradedSymbolFor(value: number, breaks: number[], governed: boolean): Symbol {
+export function gradedSymbolFor(value: number, breaks: number[]): Symbol {
   return {
     type: "simple-fill",
     color: rampColourFor(value, breaks),
-    outline: gradedOutline(governed),
+    outline: gradedOutline(),
   };
 }
 

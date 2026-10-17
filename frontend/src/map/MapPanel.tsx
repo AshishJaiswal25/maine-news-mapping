@@ -156,7 +156,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
           title: "Maine municipalities",
           renderer: {
             type: "simple",
-            symbol: symbolFor("not_surveyed", true),
+            symbol: symbolFor("not_surveyed"),
           } as never,
           // No map popup: it listed the Census GEOID. The hover label names the
           // place, and a click opens it in the side panel.
@@ -172,7 +172,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
               outFields: ["geoid", "name"],
               title: "Maine counties",
               visible: false,
-              renderer: { type: "simple", symbol: symbolFor("not_surveyed", true) } as never,
+              renderer: { type: "simple", symbol: symbolFor("not_surveyed") } as never,
               popupEnabled: false,
             })
           : null;

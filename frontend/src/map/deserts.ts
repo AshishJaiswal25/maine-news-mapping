@@ -45,7 +45,7 @@ export function desertSymbolFor(category: DesertCategoryId): Symbol {
       return {
         type: "simple-fill",
         color: colour,
-        outline: { color: COLOURS.ungovernedOutline, width: 1.2, style: "dash" },
+        outline: { color: COLOURS.outline, width: 0.5 },
       };
     case "tribal":
       return { type: "simple-fill", color: colour, outline: { color: "#6f6553", width: 1.4 } };
