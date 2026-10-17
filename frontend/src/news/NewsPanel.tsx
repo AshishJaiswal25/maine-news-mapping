@@ -22,6 +22,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, fetchNewsStories } from "../api/client";
 import type {
   Municipality,
+  StoryBreakdownRow,
   NewsCoverage,
   NewsDeserts,
   NewsMapView,
@@ -32,6 +33,7 @@ import type {
 } from "../api/types";
 import { DESERT_COLOURS } from "../map/deserts";
 import { displayNames } from "../map/names";
+import { donutSlices } from "./donut";
 
 interface Props {
   view: NewsMapView;
@@ -213,28 +215,6 @@ export function NewsPanel({
           </section>
         )}
 
-        {breakdown.length > 0 && (
-          <details className="news-section news-breakdown" open>
-            <summary>
-              What the {counts?.groups.toLocaleString()} stories are about
-            </summary>
-            <p className="hint">
-              Claude read every story. Only stories about a Maine town or county can be mapped;
-              the rest are listed here so nothing is silently left out.
-            </p>
-            <ul>
-              {breakdown.map((row) => (
-                <li key={row.id} className={row.id === "on_map" ? "is-mapped" : ""}>
-                  <span>
-                    {row.label}
-                    <small>{row.note}</small>
-                  </span>
-                  <em>{row.stories.toLocaleString()}</em>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
 
         {selected ? (
           <section className="news-section">
@@ -349,6 +329,10 @@ export function NewsPanel({
               )}
             </details>
           )}
+
+        {breakdown.length > 0 && counts && (
+          <StoryBreakdown rows={breakdown} total={counts.groups} />
+        )}
       </div>
     </aside>
   );
@@ -449,5 +433,90 @@ function DesertDetail({
         {place.blind === "county" && " No outlet based in its county is in Media Cloud's index."}
       </p>
     </div>
+  );
+}
+
+/**
+ * The map's blues for the stories that can be mapped, greys for those that
+ * cannot: the point of the chart is how much of the window is on the map.
+ * Validated as a set; the legend carries every count as text.
+ */
+const BREAKDOWN_COLOURS: Record<StoryBreakdownRow["id"], string> = {
+  on_map: "#1c5cab",
+  mentioned: "#6da7ec",
+  no_place: "#5f6775",
+  national: "#838c9a",
+  outside: "#a7afbb",
+  untagged: "#d5d9df",
+};
+
+/** Every story in the window, by what it is about, as a donut and its legend. */
+function StoryBreakdown({ rows, total }: { rows: StoryBreakdownRow[]; total: number }) {
+  const [active, setActive] = useState<StoryBreakdownRow["id"] | null>(null);
+  const slices = donutSlices(
+    rows.map((row) => ({ id: row.id, value: row.stories })),
+    { cx: 70, cy: 70, outer: 64, inner: 43 },
+  );
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const focus = byId.get(active ?? "on_map") ?? rows[0];
+  const pct = (n: number) => `${total ? Math.round((100 * n) / total) : 0}%`;
+
+  return (
+    <section className="news-section story-breakdown">
+      <h3 className="news-subhead">What the {total.toLocaleString()} stories are about</h3>
+      <div className="breakdown-body">
+        <svg
+          viewBox="0 0 140 140"
+          role="img"
+          aria-label={rows.map((row) => `${row.label}: ${row.stories}`).join("; ")}
+        >
+          {slices.map((slice) => {
+            const row = byId.get(slice.id as StoryBreakdownRow["id"])!;
+            return (
+              <path
+                key={slice.id}
+                d={slice.path}
+                fill={BREAKDOWN_COLOURS[row.id]}
+                opacity={active && active !== row.id ? 0.35 : 1}
+                onMouseEnter={() => setActive(row.id)}
+                onMouseLeave={() => setActive(null)}
+              >
+                <title>{`${row.label}: ${row.stories.toLocaleString()} (${pct(row.stories)})`}</title>
+              </path>
+            );
+          })}
+          <text x="70" y="68" textAnchor="middle" className="breakdown-value">
+            {focus.stories.toLocaleString()}
+          </text>
+          <text x="70" y="85" textAnchor="middle" className="breakdown-caption">
+            {active ? pct(focus.stories) : "on the map"}
+          </text>
+        </svg>
+        <ul className="breakdown-legend">
+          {rows.map((row) => (
+            <li
+              key={row.id}
+              className={active === row.id ? "is-active" : ""}
+              onMouseEnter={() => setActive(row.id)}
+              onMouseLeave={() => setActive(null)}
+            >
+              <i style={{ background: BREAKDOWN_COLOURS[row.id] }} />
+              <span>
+                {row.label}
+                <small>{row.note}</small>
+              </span>
+              <em>
+                {row.stories.toLocaleString()}
+                <small>{pct(row.stories)}</small>
+              </em>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p className="hint">
+        Claude read every story. Only stories about a Maine town or county can be put on the map;
+        the rest are counted here so nothing is silently left out.
+      </p>
+    </section>
   );
 }
