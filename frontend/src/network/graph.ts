@@ -63,7 +63,7 @@ export interface NetworkControls {
     glow: boolean;
     layout: "force" | "circular";
   };
-  view: "graph" | "map" | "flow" | "topics" | "table";
+  view: "graph" | "map" | "flow" | "topics";
   matrix: {
     /** Cells as story counts, or as each outlet's share of its own stories. */
     measure: "count" | "share";

@@ -2,13 +2,9 @@
  * The Network tab: who covers whom, as an Obsidian-style graph.
  *
  * Three regions: the control panel (toggles and sub-toggles), the stage (the
- * canvas or its table view, with search, counts and a legend), and a detail
- * drawer for whatever node is selected. The whole graph arrives in one request
- * and every control filters it locally.
- *
- * The table view is not an afterthought: identity on the canvas is carried by
- * position and colour, and a reader who cannot use either still needs every
- * link, so the same filtered graph is always one click away as rows.
+ * graph, map, flow or topics view, with search, counts and a legend), and a
+ * detail drawer for whatever node is selected. The whole graph arrives in one
+ * request and every control filters it locally.
  *
  * The topics view answers a different question from the graph - not where an
  * outlet's stories are about, but what they are about - as an outlet x topic
@@ -75,6 +71,8 @@ function loadSavedControls(): NetworkControls {
     return {
       ...DEFAULT_CONTROLS,
       ...saved,
+      // A view that no longer exists (the old Table view) opens the graph.
+      view: VIEWS.some((option) => option.id === saved.view) ? saved.view! : "graph",
       outlets: { ...DEFAULT_CONTROLS.outlets, ...saved.outlets },
       places: { ...DEFAULT_CONTROLS.places, ...saved.places },
       links: {
@@ -111,7 +109,6 @@ const VIEWS = [
   { id: "map", label: "Map" },
   { id: "flow", label: "Flow" },
   { id: "topics", label: "Topics" },
-  { id: "table", label: "Table" },
 ] as const;
 
 const LEGEND = [
@@ -479,7 +476,6 @@ export function NetworkView({ tabs, visible }: Props) {
           />
         )}
 
-        {view === "table" && <LinkTable graph={graph} onSelect={setSelectedId} />}
       </main>
 
       {selected && view !== "flow" && (
@@ -495,54 +491,6 @@ export function NetworkView({ tabs, visible }: Props) {
           onFocusTopic={focusTopic}
           onClose={() => setSelectedId(null)}
         />
-      )}
-    </div>
-  );
-}
-
-function LinkTable({ graph, onSelect }: { graph: BuiltGraph; onSelect: (id: string) => void }) {
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  const rows = [...graph.links].sort((a, b) => b.value - a.value).slice(0, 400);
-  return (
-    <div className="nw-table-wrap">
-      <table className="nw-table">
-        <thead>
-          <tr>
-            <th>Outlet</th>
-            <th>Place</th>
-            <th>County</th>
-            <th className="num">Stories</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((link) => {
-            const outlet = byId.get(link.source);
-            const place = byId.get(link.target);
-            if (!outlet || !place) return null;
-            return (
-              <tr key={`${link.source}-${link.target}`}>
-                <td>
-                  <button type="button" onClick={() => onSelect(outlet.id)}>
-                    <i style={{ background: outlet.colour }} />
-                    {outlet.name}
-                  </button>
-                </td>
-                <td>
-                  <button type="button" onClick={() => onSelect(place.id)}>
-                    {place.name}
-                  </button>
-                </td>
-                <td>{place.county}</td>
-                <td className="num">{link.value}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {graph.links.length > rows.length && (
-        <p className="nw-caveat">
-          Showing the {rows.length} heaviest of {graph.links.length} links.
-        </p>
       )}
     </div>
   );
