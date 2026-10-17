@@ -67,6 +67,50 @@ def stories_in_view(store: NewsStore, *, include_mentioned: bool = False) -> set
     }
 
 
+# What the window's stories are about, in the order the interface lists them.
+# Every distinct story falls in exactly one, so they add up to the total.
+BREAKDOWN = (
+    ("on_map", "About a Maine place", "on the map and in the Network tab"),
+    ("mentioned", "Mention a Maine place in passing", "shown with “include mentions”"),
+    ("no_place", "Maine news with no specific place", "statewide: no town or county to map"),
+    ("national", "National news", "not about Maine"),
+    ("outside", "About somewhere outside Maine", "not about Maine"),
+    ("untagged", "Not tagged yet", "waiting for the next tagging run"),
+)
+
+
+def story_breakdown(store: NewsStore) -> list[dict[str, Any]]:
+    """Every distinct story in exactly one of BREAKDOWN's groups, by the same
+    definitions every count uses: only ``on_map`` stories are counted on maps."""
+    runs = store.geotag_runs()
+    primary: set[str] = set()
+    mentioned: set[str] = set()
+    for tag in store.geotags():
+        (primary if tag["role"] == "primary" else mentioned).add(tag["group_id"])
+    counts: dict[str, int] = defaultdict(int)
+    for group in store.groups():
+        group_id = group["group_id"]
+        run = runs.get(group_id)
+        if run is None or run["status"] != "ok":
+            counts["untagged"] += 1
+        elif run["scope"] in MAINE_SCOPES:
+            if group_id in primary:
+                counts["on_map"] += 1
+            elif group_id in mentioned:
+                counts["mentioned"] += 1
+            else:
+                counts["no_place"] += 1
+        elif run["scope"] == "national":
+            counts["national"] += 1
+        else:
+            counts["outside"] += 1
+    return [
+        {"id": key, "label": label, "note": note, "stories": counts.get(key, 0)}
+        for key, label, note in BREAKDOWN
+        if key != "untagged" or counts.get(key)
+    ]
+
+
 def first_publishers(store: NewsStore) -> dict[str, list[str]]:
     """Each story's outlets, the one that published it first leading.
 
@@ -314,6 +358,7 @@ def summary(store: NewsStore) -> dict[str, Any]:
         "unverified_home_towns": unverified,
         "top_unresolved_places": sorted(unresolved.items(), key=lambda item: -item[1])[:25],
         "topics": [{"id": t.id, "label": t.label, "short": t.short} for t in TOPICS],
+        "breakdown": story_breakdown(store),
         "caveat": CAVEAT,
     }
 
@@ -511,6 +556,7 @@ def network(
             {"source": f"o:{domain}", "topic": topic, "scope": scope, "stories": len(groups)}
             for (domain, topic, scope), groups in sorted(outlet_topic_groups.items())
         ],
+        "breakdown": story_breakdown(store),
         "tagged_groups": sum(1 for run in runs.values() if run["status"] == "ok"),
         "total_groups": store.counts()["groups"],
         "caveat": CAVEAT,

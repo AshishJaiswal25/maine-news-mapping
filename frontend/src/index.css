@@ -1075,3 +1075,43 @@ body {
   margin-right: 6px;
   vertical-align: -1px;
 }
+
+/* What the window's stories are about: every story in one row, mapped or not. */
+.news-breakdown summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.news-breakdown ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.news-breakdown li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.news-breakdown li span {
+  display: grid;
+  gap: 1px;
+}
+.news-breakdown li small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.news-breakdown li em {
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.news-breakdown li.is-mapped {
+  color: var(--accent);
+}

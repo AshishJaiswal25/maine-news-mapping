@@ -1046,3 +1046,16 @@ def test_network_links_name_their_stories(
         for i in link["groups"]
     }
     assert len(syndicated) == 1  # both outlets' Bangor links point at the one story
+
+
+def test_story_breakdown_puts_every_story_in_one_group(
+    store: NewsStore, gazetteer: Gazetteer
+) -> None:
+    _seed(store, gazetteer)
+    groups = {row["id"]: row["stories"] for row in query.story_breakdown(store)}
+    # One story is about Bangor and Brewer; the Machias one was never tagged.
+    assert groups["on_map"] == 1
+    assert groups["untagged"] == 1
+    assert sum(groups.values()) == store.counts()["groups"]
+    # On the map means exactly what the map counts.
+    assert groups["on_map"] == len(query.stories_in_view(store))

@@ -7,8 +7,8 @@
  * with its count and the outlets that cover it; clicking opens the drawer
  * with its stories.
  *
- * Counts are outlet-stories, as in the graph: a story three outlets ran counts
- * three times at the place it is about, because three newsrooms covered it.
+ * Counts are distinct stories, as in the graph: a story three outlets ran
+ * counts once at the place it is about.
  */
 
 import { useEffect, useMemo, useRef } from "react";

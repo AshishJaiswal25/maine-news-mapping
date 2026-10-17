@@ -185,7 +185,13 @@ def news_window_summary(store: NewsStore) -> NewsFetchResult:
         {"measure": "Stories Media Cloud indexed (every outlet copy)", "value": counts["stories"]},
         {"measure": "Distinct stories after merging copies", "value": counts["groups"]},
         {"measure": "Outlets", "value": counts["outlets"]},
-        {"measure": "Stories geotagged", "value": counts["geotag_runs"].get("ok", 0)},
+        {"measure": "Stories Claude read and tagged", "value": counts["geotag_runs"].get("ok", 0)},
+        # What those stories are about, in the groups the News map panel shows;
+        # only the first is on the map and counted anywhere by place.
+        *(
+            {"measure": f"{row['label']} ({row['note']})", "value": row["stories"]}
+            for row in news_query.story_breakdown(store)
+        ),
         {"measure": "Stories classified by topic", "value": len(topics)},
         {"measure": "Towns with at least one story about them", "value": covered},
         {"measure": "Towns with no story about them", "value": len(munis) - covered},

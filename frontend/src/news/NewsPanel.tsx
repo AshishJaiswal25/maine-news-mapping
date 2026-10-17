@@ -1,10 +1,11 @@
 /**
- * The news view: one window of Media Cloud stories, geotagged.
+ * The news view: one window of Media Cloud stories, tagged to the places they are about.
  *
  * The two views answer different questions and the toggle says which one is
  * showing in words, not just colour. "Written about" counts each distinct story
- * once at the places it is about; "Published from" counts each outlet's copy at
- * that outlet's home town. A town can be busy in one and empty in the other,
+ * once at the places it is about; "Published from" counts each story once, at
+ * the home town of the outlet that published it first. A town can be busy in
+ * one and empty in the other,
  * and that gap - written about but with no newsroom of its own, or the reverse
  * - is the point of showing both.
  *
@@ -122,6 +123,8 @@ export function NewsPanel({
   const zeroCount = Object.values(values ?? {}).filter((value) => value === 0).length;
   const counts = summary?.counts;
   const tagged = counts?.geotag_runs?.ok ?? 0;
+  const breakdown = summary?.breakdown ?? [];
+  const onMap = breakdown.find((row) => row.id === "on_map")?.stories;
   const textOk = counts?.text?.ok ?? 0;
   const label = (geoid: string) =>
     level === "county" ? (countyNames[geoid] ?? geoid) : (names[geoid] ?? geoid);
@@ -204,13 +207,33 @@ export function NewsPanel({
               <span>with full article text</span>
             </div>
             <div>
-              <strong>{tagged.toLocaleString()}</strong>
-              <span>
-                geotagged
-                {counts.groups > 0 && tagged < counts.groups ? ` of ${counts.groups}` : ""}
-              </span>
+              <strong>{(onMap ?? tagged).toLocaleString()}</strong>
+              <span>about a Maine place, on the map</span>
             </div>
           </section>
+        )}
+
+        {breakdown.length > 0 && (
+          <details className="news-section news-breakdown" open>
+            <summary>
+              What the {counts?.groups.toLocaleString()} stories are about
+            </summary>
+            <p className="hint">
+              Claude read every story. Only stories about a Maine town or county can be mapped;
+              the rest are listed here so nothing is silently left out.
+            </p>
+            <ul>
+              {breakdown.map((row) => (
+                <li key={row.id} className={row.id === "on_map" ? "is-mapped" : ""}>
+                  <span>
+                    {row.label}
+                    <small>{row.note}</small>
+                  </span>
+                  <em>{row.stories.toLocaleString()}</em>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
 
         {selected ? (

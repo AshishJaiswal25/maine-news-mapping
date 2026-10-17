@@ -256,7 +256,7 @@ export function NetworkView({ tabs, visible }: Props) {
       <p>
         {data?.window ? `${formatDate(data.window.start)} – ${formatDate(data.window.end)} · ` : ""}
         {data
-          ? `${data.tagged_groups.toLocaleString()} of ${data.total_groups.toLocaleString()} stories geotagged`
+          ? `${(data.breakdown?.find((row) => row.id === "on_map")?.stories ?? data.tagged_groups).toLocaleString()} of ${data.total_groups.toLocaleString()} stories are about a Maine place`
           : "Loading…"}
       </p>
     </div>
@@ -332,6 +332,9 @@ export function NetworkView({ tabs, visible }: Props) {
           )}
           {data && view !== "flow" && view !== "topics" && (
             <div className="nw-stats">
+              <span>
+                <strong>{stats.stories.toLocaleString()}</strong> stories
+              </span>
               <span>
                 <strong>{stats.outlets}</strong> outlets
               </span>
@@ -445,9 +448,9 @@ export function NetworkView({ tabs, visible }: Props) {
                 Left out by a place or county filter
               </div>
               <p>
-                Each town is shaded by stories from the outlets, scopes and topics chosen on the
-                left; a story three outlets ran counts three times. Hover a town for who covers it,
-                click for its stories. Drag to pan, scroll to zoom.
+                Each town is shaded by its stories from the outlets, scopes and topics chosen on
+                the left; a story counts once, however many outlets ran it. Hover a town for who
+                covers it, click for its stories. Drag to pan, scroll to zoom.
               </p>
             </div>
           </div>

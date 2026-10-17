@@ -235,6 +235,14 @@ export interface NewsStories {
   stories: NewsStory[];
 }
 
+/** One group of the window's stories, by what they are about. */
+export interface StoryBreakdownRow {
+  id: "on_map" | "mentioned" | "no_place" | "national" | "outside" | "untagged";
+  label: string;
+  note: string;
+  stories: number;
+}
+
 export interface NewsSummary {
   window: NewsWindow | null;
   ingested_at: string | null;
@@ -250,6 +258,8 @@ export interface NewsSummary {
     topic_runs: Record<string, number>;
   };
   outlets: Record<string, number>;
+  /** Every distinct story in exactly one group; only "on_map" is mapped. */
+  breakdown?: StoryBreakdownRow[];
   uncatalogued_outlets: string[];
   unverified_home_towns: string[];
   top_unresolved_places: [string, number][];
@@ -345,6 +355,7 @@ export interface NetworkData {
   story_ids?: string[];
   /** Per story, its outlets as indexes into `outlets`, first publisher first. */
   story_outlets?: number[][];
+  breakdown?: StoryBreakdownRow[];
   tagged_groups: number;
   total_groups: number;
   caveat: string;
