@@ -11,13 +11,14 @@
  * territory, which are both things the interface has to render.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 // Aliased: the SDK's default export would otherwise shadow the built-in Map,
 // which is used below to index municipalities by GEOID.
 import ArcGISMap from "@arcgis/core/Map";
 import MapView from "@arcgis/core/views/MapView";
 import GeoJSONLayer from "@arcgis/core/layers/GeoJSONLayer";
 import esriConfig from "@arcgis/core/config";
+import Graphic from "@arcgis/core/Graphic";
 import Basemap from "@arcgis/core/Basemap";
 import WebTileLayer from "@arcgis/core/layers/WebTileLayer";
 
@@ -28,6 +29,8 @@ import { type BasemapOption, basemapById } from "./basemaps";
 import { DEFAULT_LAYER_STATE, type LayerState, LayersPanel } from "./LayersPanel";
 import { displayNames } from "./names";
 import { COLOURS, legendFor, symbolFor } from "./stateColouring";
+import { TownSearch } from "./TownSearch";
+import { type TownOption, townOptions } from "./townMatch";
 
 // The SDK loads icons and styles from here. Left unset, widgets render
 // unstyled, which looks like a broken build rather than a missing setting.
@@ -41,6 +44,13 @@ function buildBasemap(choice: BasemapOption): Basemap {
     ),
   });
 }
+
+// The searched town's outline: dark ink over a white halo, so it reads on
+// every fill from the palest grey to the darkest blue.
+const FOUND_OUTLINES = [
+  { color: "#ffffff", width: 4.5 },
+  { color: "#16181d", width: 2 },
+];
 
 const MAINE_EXTENT = {
   xmin: -71.5,
@@ -58,9 +68,18 @@ interface Props {
   onSelect?: (place: SelectedPlace) => void;
   /** Reports the unit the reader switched to, so a caller can follow it. */
   onLevelChange?: (level: SelectedPlace["level"]) => void;
+  /** Shows the town search box, which zooms to a town and selects it. */
+  searchable?: boolean;
 }
 
-export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevelChange }: Props) {
+export function MapPanel({
+  spec,
+  note,
+  onMunicipalitiesLoaded,
+  onSelect,
+  onLevelChange,
+  searchable = false,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const townLayerRef = useRef<GeoJSONLayer | null>(null);
   const countyLayerRef = useRef<GeoJSONLayer | null>(null);
@@ -70,6 +89,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYER_STATE);
   const [countiesAvailable, setCountiesAvailable] = useState(false);
+  const [countyNames, setCountyNames] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   // The place under the pointer, named the way the panel names it.
   const [hover, setHover] = useState<{ name: string; x: number; y: number } | null>(null);
@@ -241,6 +261,8 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
 
         // One handler for both units: hit-test whichever data layer is visible.
         view.on("click", async (event) => {
+          // A click moves on from a searched town, so its outline goes.
+          view?.graphics.removeAll();
           const target = layer.visible ? layer : countyLayer;
           if (!view || !target || !onSelectRef.current) return;
           const hit = await view.hitTest(event, { include: [target] });
@@ -292,6 +314,7 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
         });
         view.on("pointer-leave", () => setHover(null));
 
+        setCountyNames(Object.fromEntries(countyResponse.counties.map((c) => [c.geoid, c.name])));
         setMunicipalities(muniResponse.municipalities);
         onMunicipalitiesLoaded?.(muniResponse.municipalities);
       } catch (exc) {
@@ -356,6 +379,45 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
     view.map.basemap = buildBasemap(basemapById(layers.basemap));
   }, [layers.basemap]);
 
+  const searchOptions = useMemo(
+    () => townOptions(municipalities, countyNames),
+    [municipalities, countyNames],
+  );
+
+  // The search belongs to the News map; leaving it takes the outline away.
+  useEffect(() => {
+    if (!searchable) viewRef.current?.graphics.removeAll();
+  }, [searchable]);
+
+  /** Zoom to a searched town, outline it, and open it as a click would. */
+  async function findTown(option: TownOption) {
+    const view = viewRef.current;
+    const layer = townLayerRef.current;
+    if (!view || !layer || !/^\d+$/.test(option.geoid)) return;
+    // A town cannot be seen in the county view, so the map shows towns.
+    if (layers.level !== "town") setLayers((state) => ({ ...state, level: "town" }));
+    onSelectRef.current?.({ geoid: option.geoid, name: option.name, level: "town" });
+
+    const { features } = await layer.queryFeatures({
+      where: `geoid = '${option.geoid}'`,
+      returnGeometry: true,
+      outSpatialReference: view.spatialReference,
+    });
+    const geometry = features[0]?.geometry;
+    if (!geometry?.extent) return;
+    view.graphics.removeAll();
+    for (const outline of FOUND_OUTLINES) {
+      view.graphics.add(
+        new Graphic({
+          geometry,
+          symbol: { type: "simple-fill", color: [0, 0, 0, 0], outline } as never,
+        }),
+      );
+    }
+    // Some room around the town, so its neighbours say where it is.
+    await view.goTo(geometry.extent.clone().expand(3), { duration: 900 }).catch(() => undefined);
+  }
+
   const legend = spec
     ? legendFor(spec, layers.level)
     : legendFor({ kind: "none" } as MapSpec, layers.level);
@@ -363,6 +425,14 @@ export function MapPanel({ spec, note, onMunicipalitiesLoaded, onSelect, onLevel
   return (
     <div className="map-panel">
       <div ref={containerRef} className="map-view" />
+
+      {searchable && searchOptions.length > 0 && (
+        <TownSearch
+          options={searchOptions}
+          onPick={(option) => void findTown(option)}
+          onClear={() => viewRef.current?.graphics.removeAll()}
+        />
+      )}
 
       {hover && (
         <div className="map-hover" style={{ left: hover.x + 14, top: hover.y + 14 }}>

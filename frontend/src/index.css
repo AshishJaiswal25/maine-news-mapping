@@ -476,6 +476,102 @@ body {
   box-shadow: 0 2px 8px rgba(28, 92, 171, 0.18);
 }
 
+/* Town search, beside the zoom buttons and clear of the layers panel. White
+   and blue, like the hover label. */
+.town-search {
+  position: absolute;
+  top: 15px;
+  left: 58px;
+  z-index: 3;
+  width: min(300px, calc(100% - 300px));
+  min-width: 180px;
+}
+.town-search input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 32px 0 32px;
+  border: 1px solid #c9dcf5;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #16181d;
+  font: inherit;
+  font-size: 13px;
+  box-shadow: 0 2px 8px rgba(28, 92, 171, 0.14);
+  outline: none;
+}
+.town-search input::placeholder {
+  color: #7d8796;
+}
+.town-search input:focus {
+  border-color: #6da7ec;
+  box-shadow: 0 0 0 3px rgba(109, 167, 236, 0.28);
+}
+.town-search-icon {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  width: 16px;
+  height: 16px;
+  color: #1c5cab;
+  pointer-events: none;
+}
+.town-search-clear {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b7280;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.town-search-clear:hover {
+  background: #e8f2fc;
+  color: #1c5cab;
+}
+.town-search-list {
+  margin: 6px 0 0;
+  padding: 4px;
+  list-style: none;
+  background: #ffffff;
+  border: 1px solid #c9dcf5;
+  border-radius: 9px;
+  box-shadow: 0 6px 18px rgba(28, 92, 171, 0.2);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.town-search-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.town-search-list li.active {
+  background: #e8f2fc;
+}
+.town-search-name {
+  color: #1c5cab;
+  font-weight: 600;
+}
+.town-search-county {
+  color: #6b7280;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.town-search-list li.town-search-empty {
+  color: #6b7280;
+  cursor: default;
+}
+
 .map-overlay {
   position: absolute;
   top: 14px;

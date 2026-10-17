@@ -334,6 +334,7 @@ export default function App() {
               if (mode === "news") setSelected(place);
             }}
             onLevelChange={setLevel}
+            searchable={mode === "news"}
           />
         </main>
       </div>
