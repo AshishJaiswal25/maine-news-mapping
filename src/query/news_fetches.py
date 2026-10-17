@@ -36,7 +36,7 @@ from src.utils.config import MAINE_STATE_FIPS, settings
 Rows = list[dict[str, Any]]
 NewsFetchResult = tuple[Rows, str | None, MapSpec | None]
 
-MAINE_SCOPES = ("local", "regional", "statewide")
+MAINE_SCOPES = tuple(sorted(news_query.MAINE_SCOPES))
 # Places with few or no residents. Left out of rankings unless asked for, so a
 # list of towns without a story is not padded with empty woodland.
 SPARSE_TYPES = ("unorganized", "gore")
@@ -175,7 +175,6 @@ def _choropleth(
 def news_window_summary(store: NewsStore) -> NewsFetchResult:
     """What the window holds: dates, counts, and how stories split by topic."""
     counts = store.counts()
-    runs = store.geotag_runs()
     topics = store.story_topics()
     munis = _municipalities()
     cov = news_query.coverage(store, "about", municipalities=munis)
@@ -191,10 +190,9 @@ def news_window_summary(store: NewsStore) -> NewsFetchResult:
         {"measure": "Towns with at least one story about them", "value": covered},
         {"measure": "Towns with no story about them", "value": len(munis) - covered},
     ]
-    scope_of = {gid: run["scope"] for gid, run in runs.items()}
-    by_topic = Counter(
-        entry["main"] for gid, entry in topics.items() if scope_of.get(gid) in MAINE_SCOPES
-    )
+    # Stories about a Maine place, by main topic: what the Network tab counts.
+    in_view = news_query.stories_in_view(store)
+    by_topic = Counter(entry["main"] for gid, entry in topics.items() if gid in in_view)
     for topic in TOPICS:
         rows.append(
             {
@@ -232,6 +230,7 @@ def news_stories(
 
     topics = store.story_topics()
     runs = store.geotag_runs()
+    maine = news_query.maine_story_ids(store)
     tags_by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for tag in store.geotags():
         tags_by_group[tag["group_id"]].append(tag)
@@ -259,6 +258,10 @@ def news_stories(
         tags = tags_by_group.get(group_id, [])
         hit = None
         if place_geoid:
+            # A place's stories are its stories about Maine, as the map counts
+            # them; a national story that names the town is not one of them.
+            if group_id not in maine:
+                continue
             hits = [t for t in tags if place_hit(t)]
             if not hits:
                 continue
@@ -453,6 +456,9 @@ def news_outlet_topics(
     runs = store.geotag_runs()
     topics = store.story_topics()
     scopes = None if include_out_of_state else set(MAINE_SCOPES)
+    # By default, stories about a Maine place: the same stories the Network
+    # tab's Topics view and outlet counts use, so the numbers agree.
+    in_view = news_query.stories_in_view(store)
     counts: dict[str, Counter[str]] = defaultdict(Counter)
     groups_by_outlet: dict[str, set[str]] = defaultdict(set)
     for group in store.groups():
@@ -461,13 +467,13 @@ def news_outlet_topics(
         entry = topics.get(group_id)
         if run is None or entry is None or entry["main"] not in TOPIC_BY_ID:
             continue
-        if scopes is not None and run["scope"] not in scopes:
+        if scopes is not None and group_id not in in_view:
             continue
         for domain in {m["domain"] for m in group["members"]}:
             counts[domain][entry["main"]] += 1
             groups_by_outlet[domain].add(group_id)
 
-    scope_text = "all stories" if include_out_of_state else "stories about Maine"
+    scope_text = "all stories" if include_out_of_state else "stories about a Maine place"
     window = _window_label(store)
     if outlet:
         matches = sorted(d for d in counts if outlet.lower() in d)

@@ -38,7 +38,7 @@ from src.geo import Gazetteer, GeoStore
 from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES
 from src.geo.schemas import Municipality
 from src.news.outlets import OUTLETS, normalize_domain
-from src.news.query import home_geoid
+from src.news.query import home_geoid, maine_story_ids
 from src.news.store import NewsStore
 from src.utils.config import MAINE_STATE_FIPS
 
@@ -181,8 +181,11 @@ def deserts(
 
     stories: dict[str, set[str]] = defaultdict(set)
     civic: dict[str, set[str]] = defaultdict(set)
+    maine = maine_story_ids(store)
     for tag in store.geotags():
         if tag["role"] != "primary" or len(tag["geoid"]) != 10:
+            continue
+        if tag["group_id"] not in maine:
             continue
         stories[tag["geoid"]].add(tag["group_id"])
         if (topics.get(tag["group_id"]) or {}).get("main") in CIVIC_TOPICS:

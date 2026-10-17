@@ -4,8 +4,8 @@
  * AUDIT_TRUTH is set; run it with scripts/audit_network_counts.sh.
  *
  * For each filter scenario it checks every node's count, the stories in view,
- * each Topics row and column, the counts beside the filters, and the drawer's
- * story list for three places.
+ * each Topics row and column, the counts beside the filters, the flow view's
+ * county and town totals, and the drawer's story list for four places.
  */
 
 import { readFileSync } from "node:fs";
@@ -19,6 +19,7 @@ import {
   buildTopicMatrix,
   facetCounts,
 } from "./graph";
+import { buildFlow } from "./flow";
 
 const TRUTH = process.env.AUDIT_TRUTH;
 const API = process.env.MNEM_AUDIT_API ?? "http://127.0.0.1:8765";
@@ -49,8 +50,12 @@ function controlsFor(sc: Scenario, data: NetworkData): NetworkControls {
   return c;
 }
 
-describe.skipIf(!TRUTH)("network counts against the database", async () => {
-  const { scenarios, truth } = JSON.parse(readFileSync(TRUTH!, "utf8"));
+if (!TRUTH) {
+  describe.skip("network counts against the database", () => {
+    it("needs AUDIT_TRUTH; run scripts/audit_network_counts.sh", () => undefined);
+  });
+} else describe("network counts against the database", async () => {
+  const { scenarios, truth } = JSON.parse(readFileSync(TRUTH, "utf8"));
   const data: NetworkData = await (await fetch(`${API}/news/network`)).json();
   const index = new Map((data.story_ids ?? []).map((id, i) => [id, i]));
 
@@ -69,6 +74,19 @@ describe.skipIf(!TRUTH)("network counts against the database", async () => {
       for (const row of matrix.rows) expect(row.total).toBe(expected.nodes[row.outlet.id]);
       expect(matrix.columns.reduce((sum, c) => sum + c.inScope, 0)).toBe(expected.stories);
 
+      const countyNames = Object.fromEntries(
+        data.places.filter((p) => p.kind === "county").map((p) => [p.geoid, p.name]),
+      );
+      const byCounty = buildFlow(data, controls, countyNames, graph);
+      expect(Object.fromEntries(byCounty.counties.map((c) => [c.geoid, c.total]))).toEqual(
+        expected.flow_counties,
+      );
+      const townControls = { ...controls, flow: { ...controls.flow, unit: "town" as const } };
+      const byTown = buildFlow(data, townControls, countyNames, buildGraph(data, townControls));
+      expect(Object.fromEntries(byTown.counties.map((c) => [c.geoid, c.total]))).toEqual(
+        expected.flow_towns,
+      );
+
       const facets = facetCounts(data, controls);
       for (const node of graph.nodes)
         if (node.kind === "outlet") expect(facets.outlets.get(node.id)).toBe(node.value);
@@ -81,6 +99,7 @@ describe.skipIf(!TRUTH)("network counts against the database", async () => {
           view: "about",
           include_mentioned: String(controls.links.mentions),
           limit: "1000",
+          all_scopes: "true",
         });
         const res = await (await fetch(`${API}/news/stories?${params}`)).json();
         const inView = graph.groupsOf.get(placeId)!;

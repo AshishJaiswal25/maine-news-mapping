@@ -140,6 +140,8 @@ export interface GraphLink {
   source: string;
   target: string;
   value: number;
+  /** The stories behind the link; its value is their number. */
+  groups: Set<number>;
 }
 
 export interface GraphStats {
@@ -258,7 +260,7 @@ export function buildGraph(data: NetworkData, controls: NetworkControls): BuiltG
   for (const [key, groups] of pairGroups) {
     if (groups.size < controls.links.minStories) continue;
     const [source, target] = key.split("\u0000");
-    links.push({ source, target, value: groups.size });
+    links.push({ source, target, value: groups.size, groups });
     add(source, groups);
     add(target, groups);
     for (const group of groups) inView.add(group);

@@ -248,12 +248,18 @@ async def news_stories(
     view: Literal["about", "published"] = "about",
     include_mentioned: bool = False,
     limit: int = Query(default=200, ge=1, le=1000),
+    all_scopes: bool = False,
 ) -> dict[str, Any]:
     """The stories behind one town's or county's count."""
     from src.news import query
 
     return query.stories_for(
-        _news_store(), geoid, view, include_mentioned=include_mentioned, limit=limit
+        _news_store(),
+        geoid,
+        view,
+        include_mentioned=include_mentioned,
+        limit=limit,
+        all_scopes=all_scopes,
     )
 
 

@@ -1,12 +1,18 @@
 """Read-side views over the news pipeline, for the API and the map.
 
-Two views, and they count different things on purpose:
+Two views, both counting distinct stories about Maine:
 
 ``about``      stories **about** a place: one count per story group, so a
                syndicated story counts once however many outlets ran it.
-``published``  stories **published from** a place: one count per outlet copy,
-               placed at the outlet's home town. Syndication counts at every
-               outlet that ran it, because each of them did publish it.
+``published``  stories **published from** a place: each story about Maine
+               counted once, at the home town of the outlet that published it
+               first. The Network tab's flow view credits stories the same
+               way, so the two agree.
+
+A story is about Maine when its scope is local, regional or statewide and it
+is tagged to a Maine place. Every count here, in the Network tab, in the
+desert map and in the Ask tab's news tools uses that one definition, so the
+same question gets the same number wherever it is asked.
 
 Every town gets a value, zero included. Every story in the window was looked
 at, so a zero is a measured result - but a measurement of Media Cloud's index,
@@ -36,6 +42,49 @@ View = Literal["about", "published"]
 
 # The main topic of a geotagged story whose topics have not been classified yet.
 UNCLASSIFIED = "unclassified"
+
+# Story scopes that count as news about Maine. National and out-of-state
+# stories are left out of every count, even when they name a Maine town.
+MAINE_SCOPES = frozenset({"local", "regional", "statewide"})
+
+
+def maine_story_ids(store: NewsStore) -> set[str]:
+    """Story groups whose scope makes them news about Maine."""
+    return {
+        group_id
+        for group_id, run in store.geotag_runs().items()
+        if run["status"] == "ok" and run["scope"] in MAINE_SCOPES
+    }
+
+
+def stories_in_view(store: NewsStore, *, include_mentioned: bool = False) -> set[str]:
+    """Stories about Maine that are tagged to at least one Maine place."""
+    maine = maine_story_ids(store)
+    return {
+        tag["group_id"]
+        for tag in store.geotags()
+        if tag["group_id"] in maine and (tag["role"] == "primary" or include_mentioned)
+    }
+
+
+def first_publishers(store: NewsStore) -> dict[str, list[str]]:
+    """Each story's outlets, the one that published it first leading.
+
+    A story many outlets ran is credited to one newsroom wherever a view needs
+    a single source: the earliest copy, the copy Claude read on a tie, then
+    alphabetical, so the order is the same on every machine.
+    """
+    order: dict[str, list[str]] = {}
+    for group in store.groups():
+        canonical = group.get("canonical", {}).get("id")
+        first: dict[str, tuple[str, int]] = {}
+        for member in group["members"]:
+            key = (member["published_at"] or "", 0 if member["id"] == canonical else 1)
+            if member["domain"] not in first or key < first[member["domain"]]:
+                first[member["domain"]] = key
+        order[group["group_id"]] = sorted(first, key=lambda d: (first[d], d))
+    return order
+
 
 CAVEAT = (
     "Counts come from Media Cloud's index of Maine outlets for this window, not from "
@@ -83,11 +132,14 @@ def coverage(
             group_id for group_id, entry in store.story_topics().items() if entry["main"] == topic
         }
 
+    maine = maine_story_ids(store)
     if view == "about":
         town_groups: dict[str, set[str]] = defaultdict(set)
         county_groups: dict[str, set[str]] = defaultdict(set)
         for tag in store.geotags():
             if tag["role"] != "primary" and not include_mentioned:
+                continue
+            if tag["group_id"] not in maine:
                 continue
             if keep_group is not None and tag["group_id"] not in keep_group:
                 continue
@@ -101,19 +153,17 @@ def coverage(
             county: len(groups) for county, groups in county_groups.items()
         }
     else:
-        copies: dict[str, int] = defaultdict(int)
-        group_of = (
-            {m["id"]: g["group_id"] for g in store.groups() for m in g["members"]}
-            if keep_group is not None
-            else {}
-        )
-        for story in store.stories():
-            if keep_group is not None and group_of.get(story["id"]) not in keep_group:
+        # Each story about Maine, once, at its first publisher's home town.
+        credited: dict[str, int] = defaultdict(int)
+        order = first_publishers(store)
+        for group_id in stories_in_view(store, include_mentioned=include_mentioned):
+            if keep_group is not None and group_id not in keep_group:
                 continue
-            geoid, _ = home_geoid(story["domain"], gazetteer)
+            first = order.get(group_id)
+            geoid = home_geoid(first[0], gazetteer)[0] if first else None
             if geoid:
-                copies[geoid] += 1
-        towns = {m.geoid: copies.get(m.geoid, 0) for m in municipalities}
+                credited[geoid] += 1
+        towns = {m.geoid: credited.get(m.geoid, 0) for m in municipalities}
         county_totals: dict[str, int] = defaultdict(int)
         for geoid, value in towns.items():
             county_totals[_county_of(geoid)] += value
@@ -160,18 +210,27 @@ def stories_for(
     include_mentioned: bool = False,
     limit: int = 200,
     gazetteer: Gazetteer | None = None,
+    all_scopes: bool = False,
 ) -> dict[str, Any]:
-    """The stories behind one place's count, newest first."""
+    """The stories behind one place's count, newest first.
+
+    Stories about Maine only, as every count is, unless ``all_scopes``: the
+    Network tab can switch national stories on, and then filters this list to
+    exactly the stories behind its own count.
+    """
     groups = {group["group_id"]: group for group in store.groups()}
     runs = store.geotag_runs()
     topics = store.story_topics()
     is_county = len(geoid) == 5
     rows: list[dict[str, Any]] = []
 
+    maine = maine_story_ids(store)
     if view == "about":
         by_group: dict[str, dict[str, Any]] = {}
         for tag in store.geotags():
             if tag["role"] != "primary" and not include_mentioned:
+                continue
+            if tag["group_id"] not in maine and not all_scopes:
                 continue
             hit = tag["geoid"] == geoid or (
                 is_county and len(tag["geoid"]) == 10 and _county_of(tag["geoid"]) == geoid
@@ -187,18 +246,17 @@ def stories_for(
                 continue
             rows.append(_story_payload(group, runs.get(group_id), tag, topics=topics))
     else:
-        for group in groups.values():
-            outlets_here = [
-                member
-                for member in group["members"]
-                if (home := home_geoid(member["domain"], gazetteer)[0])
-                and (home == geoid or (is_county and _county_of(home) == geoid))
-            ]
-            if outlets_here:
+        order = first_publishers(store)
+        for group_id in stories_in_view(store, include_mentioned=include_mentioned):
+            group = groups.get(group_id)
+            first = order.get(group_id)
+            if group is None or not first:
+                continue
+            home = home_geoid(first[0], gazetteer)[0]
+            if home and (home == geoid or (is_county and _county_of(home) == geoid)):
+                publisher = [m for m in group["members"] if m["domain"] == first[0]]
                 rows.append(
-                    _story_payload(
-                        group, runs.get(group["group_id"]), None, outlets_here, topics=topics
-                    )
+                    _story_payload(group, runs.get(group_id), None, publisher, topics=topics)
                 )
 
     rows.sort(key=lambda row: row["published_at"], reverse=True)
@@ -356,6 +414,9 @@ def network(
             }
         )
 
+    outlet_index = {outlet["domain"]: i for i, outlet in enumerate(outlets)}
+    publishers = first_publishers(store)
+
     places = [
         {
             "id": f"p:{m.geoid}",
@@ -439,6 +500,12 @@ def network(
             for (domain, county, role, scope, topic), groups in sorted(county_groups.items())
         ],
         "story_ids": story_ids,
+        # Per story, its outlets as indexes into ``outlets``, first publisher
+        # first: the flow view credits a story to one newsroom this way.
+        "story_outlets": [
+            [outlet_index[d] for d in publishers.get(group_id, []) if d in outlet_index]
+            for group_id in story_ids
+        ],
         "topics": topics,
         "outlet_topics": [
             {"source": f"o:{domain}", "topic": topic, "scope": scope, "stories": len(groups)}

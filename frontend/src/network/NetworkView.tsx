@@ -228,9 +228,9 @@ export function NetworkView({ tabs, visible }: Props) {
   const flow = useMemo(
     () =>
       data
-        ? buildFlow(data, controls, countyNames)
+        ? buildFlow(data, controls, countyNames, graph)
         : { nodes: [], links: [], counties: [], total: 0, merged: 0 },
-    [data, controls, countyNames],
+    [data, controls, countyNames, graph],
   );
   const matrix: TopicMatrix = useMemo(
     () =>
@@ -309,7 +309,7 @@ export function NetworkView({ tabs, visible }: Props) {
           {data && view === "flow" && (
             <div className="nw-stats">
               <span>
-                <strong>{flow.total.toLocaleString()}</strong> outlet-stories
+                <strong>{flow.total.toLocaleString()}</strong> stories
               </span>
               <span>
                 <strong>{flow.counties.length}</strong>{" "}
@@ -580,8 +580,9 @@ function DetailDrawer({
     setStories(null);
     if (!placeGeoid) return;
     let cancelled = false;
-    // Every story about the place, so the filter below never works on a page.
-    fetchNewsStories(placeGeoid, "about", includeMentioned, 1000)
+    // Every story about the place, in every scope, so the filter below sees
+    // all the stories the count may include and never works on a page.
+    fetchNewsStories(placeGeoid, "about", includeMentioned, 1000, true)
       .then((result) => !cancelled && setStories(result))
       .catch(() => undefined);
     return () => {

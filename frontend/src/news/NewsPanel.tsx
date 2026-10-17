@@ -174,7 +174,7 @@ export function NewsPanel({
             {view === "about"
               ? "Each distinct story, counted once at every place Claude found it is about."
               : view === "published"
-                ? "Each outlet's copy of a story, counted at the outlet's home town."
+                ? "Each story about Maine, counted once at the home town of the outlet that published it first."
                 : "Each place by how much of its news is about its local government or schools."}
           </p>
           {view === "about" && (

@@ -343,6 +343,8 @@ export interface NetworkData {
   outlet_topics: NetworkOutletTopic[];
   /** Story group ids; links refer to stories by index into this list. */
   story_ids?: string[];
+  /** Per story, its outlets as indexes into `outlets`, first publisher first. */
+  story_outlets?: number[][];
   tagged_groups: number;
   total_groups: number;
   caveat: string;

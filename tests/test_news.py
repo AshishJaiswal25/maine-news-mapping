@@ -358,14 +358,33 @@ def test_about_view_counts_a_syndicated_story_once_per_county(
     assert result["county_values"]["23019"] == 1
 
 
-def test_published_view_counts_each_outlet_copy_at_its_home(
+def test_published_view_credits_each_story_once_to_its_first_publisher(
     store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
 ) -> None:
     _seed(store, gazetteer)
     result = query.coverage(store, "published", municipalities=municipalities)
-    assert result["town_values"]["2301904000"] == 1  # BDN in Bangor
-    assert result["town_values"]["2300560545"] == 1  # Press Herald in Portland
-    assert result["town_values"]["2302945000"] == 1  # Machias Valley News Observer
+    # BDN and the Press Herald ran the same story the same day; BDN's copy is
+    # the one Claude read, so the story counts once, in Bangor.
+    assert result["town_values"]["2301904000"] == 1
+    assert result["town_values"]["2300560545"] == 0
+    # The Machias story was never tagged to a place, so it is not about Maine
+    # as far as any count is concerned.
+    assert result["town_values"]["2302945000"] == 0
+    assert sum(result["town_values"].values()) == 1  # one story in view
+
+
+def test_every_view_leaves_out_national_stories(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    group_id = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    run = store.geotag_runs()[group_id]
+    store.save_geotag({**run, "scope": "national"}, store.geotags())
+    about = query.coverage(store, "about", municipalities=municipalities)
+    published = query.coverage(store, "published", municipalities=municipalities)
+    assert sum(about["town_values"].values()) == 0
+    assert sum(published["town_values"].values()) == 0
+    assert query.stories_for(store, "2301904000", "about")["total"] == 0
 
 
 def test_stories_for_a_county_include_its_towns(store: NewsStore, gazetteer: Gazetteer) -> None:

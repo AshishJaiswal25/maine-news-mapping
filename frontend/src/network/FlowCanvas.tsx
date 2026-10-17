@@ -44,6 +44,7 @@ export function FlowCanvas({ flow, outletsColumn, dense = false, visible }: Prop
 
   useEffect(() => {
     const labels = new Map(flow.nodes.map((node) => [node.id, node.label]));
+    const stories = new Map(flow.nodes.map((node) => [node.id, node.stories]));
     const side = (id: string) =>
       id.startsWith("from:") ? "newsrooms in" : id.startsWith("to:") ? "stories about" : "";
 
@@ -75,7 +76,10 @@ export function FlowCanvas({ flow, outletsColumn, dense = false, visible }: Prop
             return (
               `<div class="nt-title">${labels.get(id)}</div>` +
               (prefix ? `<div class="nt-sub">${prefix}</div>` : "") +
-              `<div class="nt-row"><span>Stories</span><strong>${params.value}</strong></div>`
+              `<div class="nt-row"><span>Stories</span><strong>${stories.get(id) ?? params.value}</strong></div>` +
+              (id.startsWith("from:")
+                ? `<div class="nt-note">Stories first published here</div>`
+                : "")
             );
           },
         },
