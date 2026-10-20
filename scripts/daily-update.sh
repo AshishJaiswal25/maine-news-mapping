@@ -19,6 +19,23 @@ notify() {
 trap 'status=$?; [ "$status" -eq 0 ] || notify "Daily update failed (exit $status). See logs/daily-update.log."' EXIT
 
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') daily update"
+
+# A Mac that was asleep at noon runs this the moment it wakes, often before
+# Wi-Fi is back (Oct 19 failed on a DNS lookup that way). Wait up to 15
+# minutes for Media Cloud to answer at all; any HTTP reply means the network
+# is up. A missed day is not lost: the next run fetches every day since.
+tries=0
+until curl -s -o /dev/null --max-time 10 https://search.mediacloud.org/; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 45 ]; then
+    echo "No network after 15 minutes; giving up until the next run."
+    exit 1
+  fi
+  if [ "$tries" -eq 1 ]; then echo "Waiting for the network..."; fi
+  sleep 20
+done
+if [ "$tries" -gt 0 ]; then echo "Network up after about $((tries * 20))s."; fi
+
 out=$(mktemp)
 .venv/bin/python main.py news update --yes --no-snapshot >"$out" 2>&1 || { cat "$out"; rm -f "$out"; exit 1; }
 cat "$out"
