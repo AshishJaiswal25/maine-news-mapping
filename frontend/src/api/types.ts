@@ -85,14 +85,21 @@ export interface MapSpec {
   caption: string | null;
 }
 
+/** A town or county an answer is about, with its News map story count. */
+export interface FocusPlace {
+  geoid: string;
+  name: string;
+  stories: number | null;
+}
+
 export interface Answer {
   text: string;
   fetches: FetchRecord[];
   rows: Record<string, unknown>[];
   survey_note: SurveyNote;
   map_spec: MapSpec;
-  /** GEOIDs the answer's fetches were scoped to; empty for a statewide question. */
-  focus?: string[];
+  /** The places the answer's fetches were scoped to; empty for a statewide question. */
+  focus?: FocusPlace[];
   unanswerable_reason: string | null;
 }
 

@@ -20,11 +20,14 @@ import GeoJSONLayer from "@arcgis/core/layers/GeoJSONLayer";
 import esriConfig from "@arcgis/core/config";
 import Graphic from "@arcgis/core/Graphic";
 import Extent from "@arcgis/core/geometry/Extent";
+import type Geometry from "@arcgis/core/geometry/Geometry";
+import type Polygon from "@arcgis/core/geometry/Polygon";
 import Basemap from "@arcgis/core/Basemap";
 import WebTileLayer from "@arcgis/core/layers/WebTileLayer";
 
 import { boundariesUrl, fetchCounties, fetchMunicipalities } from "../api/client";
 import type { County, MapSpec, Municipality, SelectedPlace, SurveyNote } from "../api/types";
+import { prefersLessMotion } from "../motion";
 import { countyRendererFor, rendererFor } from "./applySpec";
 import { type BasemapOption, basemapById } from "./basemaps";
 import { DEFAULT_LAYER_STATE, type LayerState, LayersPanel } from "./LayersPanel";
@@ -53,6 +56,67 @@ const FOUND_OUTLINES = [
   { color: "#16181d", width: 2 },
 ];
 
+const RIPPLE = { rings: 2, gapMs: 380, durationMs: 1300, fromPx: 10, toPx: 110 };
+
+/**
+ * A ring at `t` (0 to 1) of its life: growing, thinning and fading as it goes.
+ * Each ring is a white band under a dark core, like the outline, so it reads
+ * on the palest and the darkest fills alike.
+ */
+function ringSymbol(t: number, layer: "halo" | "core") {
+  const eased = 1 - (1 - t) ** 3;
+  const fade = 1 - t;
+  return {
+    type: "simple-marker",
+    style: "circle",
+    size: RIPPLE.fromPx + (RIPPLE.toPx - RIPPLE.fromPx) * eased,
+    color: [0, 0, 0, 0],
+    outline:
+      layer === "halo"
+        ? { color: [255, 255, 255, 0.9 * fade], width: 5 - 2 * t }
+        : { color: [22, 24, 29, 0.85 * fade], width: 2 - t },
+  };
+}
+
+/**
+ * Rings that spread from each place's centre and fade, about two seconds in
+ * all. They run in the view's own graphics, so clearing the outline clears
+ * them too; `alive` stops them early when a newer request has taken over.
+ */
+function ripple(view: MapView, geometries: Geometry[], alive: () => boolean) {
+  const centres = geometries.flatMap((geometry) => {
+    const centre = (geometry as Polygon).centroid ?? geometry.extent?.center;
+    return centre ? [centre] : [];
+  });
+  const rings = centres.flatMap((centre) =>
+    Array.from({ length: RIPPLE.rings }, (_, index) =>
+      (["halo", "core"] as const).map((layer) => ({
+        delay: index * RIPPLE.gapMs,
+        layer,
+        graphic: new Graphic({
+          geometry: centre,
+          symbol: ringSymbol(0, layer) as never,
+          visible: false,
+        }),
+      })),
+    ).flat(),
+  );
+  view.graphics.addMany(rings.map((ring) => ring.graphic));
+  const start = performance.now();
+  const frame = (now: number) => {
+    let running = false;
+    for (const ring of rings) {
+      const t = (now - start - ring.delay) / RIPPLE.durationMs;
+      ring.graphic.visible = t >= 0 && t < 1;
+      if (t < 1) running = true;
+      if (ring.graphic.visible) ring.graphic.symbol = ringSymbol(t, ring.layer) as never;
+    }
+    if (running && alive()) requestAnimationFrame(frame);
+    else view.graphics.removeMany(rings.map((ring) => ring.graphic));
+  };
+  requestAnimationFrame(frame);
+}
+
 const MAINE_EXTENT = {
   xmin: -71.5,
   ymin: 42.9,
@@ -72,11 +136,13 @@ interface Props {
   /** Shows the town search box, which zooms to a town and selects it. */
   searchable?: boolean;
   /**
-   * GEOIDs an Ask answer is about: the map zooms to them and outlines them.
-   * An empty list is a statewide answer, which puts back the whole state if
-   * an earlier answer had zoomed in. Null leaves the view alone (News map).
+   * GEOIDs an Ask answer, or one of its place chips, is about: the map flies
+   * to them and outlines them. No GEOIDs is a statewide answer, which puts
+   * back the whole state if an earlier answer had zoomed in. `at` tells two
+   * identical requests apart, so a chip clicked again flies again. Null
+   * leaves the view alone (News map).
    */
-  focus?: string[] | null;
+  focus?: { geoids: string[]; at: number } | null;
 }
 
 export function MapPanel({
@@ -452,7 +518,15 @@ export function MapPanel({
     // A lone town gets three times its size; a county, or several places, is
     // already big enough to show where it sits.
     const room = towns.length === 1 && counties.length === 0 ? 3 : 1.6;
-    await view.goTo(extent.expand(room), { duration: 900 }).catch(() => undefined);
+    const arrived = await view
+      .goTo(extent.expand(room), { duration: 900 })
+      .then(() => true)
+      .catch(() => false);
+    // A ripple once the map lands, so the eye finds the place. Skipped when the
+    // flight was interrupted, and for readers who ask for less motion.
+    if (arrived && request === outlineRequestRef.current && !prefersLessMotion()) {
+      ripple(view, geometries.slice(0, 5), () => request === outlineRequestRef.current);
+    }
   }
 
   // Switching between the News map and Ask takes the other mode's outline away.
@@ -462,11 +536,11 @@ export function MapPanel({
 
   // Each Ask answer: zoom to the places it is about, or back to the whole
   // state after one that was about a place. Waits for the map to be built.
-  const focusKey = focus === null ? null : focus.join(",");
+  const focusKey = focus === null ? null : `${focus.geoids.join(",")}|${focus.at}`;
   useEffect(() => {
     const view = viewRef.current;
-    if (focusKey === null || !view || municipalities.length === 0) return;
-    if (focusKey === "") {
+    if (focus === null || !view || municipalities.length === 0) return;
+    if (focus.geoids.length === 0) {
       if (!zoomedForAnswerRef.current) return;
       zoomedForAnswerRef.current = false;
       clearOutline();
@@ -476,7 +550,7 @@ export function MapPanel({
       return;
     }
     zoomedForAnswerRef.current = true;
-    void showPlaces(focusKey.split(","));
+    void showPlaces(focus.geoids);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusKey, municipalities]);
 

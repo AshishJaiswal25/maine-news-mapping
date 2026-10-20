@@ -25,6 +25,7 @@ import {
   fetchNewsSummary,
 } from "./api/client";
 import type {
+  FocusPlace,
   MapSpec,
   Municipality,
   NewsCoverage,
@@ -176,6 +177,12 @@ export default function App() {
   // Ask mode.
   const [turns, setTurns] = useState<Turn[]>([]);
   const [activeTurn, setActiveTurn] = useState<Turn | null>(null);
+  // Where the Ask map should look: an answer's places, or one chip's place.
+  // `at` makes the same request twice (a chip clicked again) fly again.
+  const [askFocus, setAskFocus] = useState<{ geoids: string[]; at: number }>({
+    geoids: [],
+    at: 0,
+  });
 
   // News mode.
   const [view, setView] = useState<NewsMapView>(viewFromUrl);
@@ -241,7 +248,17 @@ export default function App() {
   // leaving an earlier question's map beside an answer it does not belong to.
   // Earlier answers can still be put back from their "Show this on the map".
   function handleAnswer(turn: Turn) {
-    if (turn.answer) setActiveTurn(turn);
+    if (turn.answer) showTurn(turn);
+  }
+
+  // A turn on the map flies to every place it is about; a statewide one
+  // shows the whole state.
+  function showTurn(turn: Turn, place?: FocusPlace) {
+    setActiveTurn(turn);
+    setAskFocus({
+      geoids: place ? [place.geoid] : (turn.answer?.focus ?? []).map((p) => p.geoid),
+      at: Date.now(),
+    });
   }
 
   const news = useMemo(() => {
@@ -319,7 +336,8 @@ export default function App() {
               onTurns={setTurns}
               onAnswer={handleAnswer}
               activeMapTurnId={activeTurn?.id ?? null}
-              onRestoreMap={setActiveTurn}
+              onRestoreMap={(turn) => showTurn(turn)}
+              onFlyTo={showTurn}
               seed={seed}
             />
           )}
@@ -337,7 +355,7 @@ export default function App() {
             searchable={mode === "news"}
             // Ask zooms to the places an answer is about; the News map is the
             // reader's to move.
-            focus={mode === "news" ? null : (activeTurn?.answer?.focus ?? [])}
+            focus={mode === "news" ? null : askFocus}
           />
         </main>
       </div>

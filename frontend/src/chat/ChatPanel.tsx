@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ApiError, ask } from "../api/client";
-import type { Answer } from "../api/types";
+import type { Answer, FocusPlace } from "../api/types";
 import { EXAMPLE_QUESTIONS } from "../landing/Landing";
 import { Message, type Turn } from "./Message";
 
@@ -37,6 +37,7 @@ interface Props {
   onAnswer: (turn: Turn) => void;
   activeMapTurnId: string | null;
   onRestoreMap: (turn: Turn) => void;
+  onFlyTo: (turn: Turn, place: FocusPlace) => void;
   /** A question to place in the box, from the front page. Never sent on its own. */
   seed?: { text: string; id: number } | null;
 }
@@ -47,6 +48,7 @@ export function ChatPanel({
   onAnswer,
   activeMapTurnId,
   onRestoreMap,
+  onFlyTo,
   seed,
 }: Props) {
   const [draft, setDraft] = useState("");
@@ -159,6 +161,7 @@ export function ChatPanel({
             turn={turn}
             isActiveMap={turn.id === activeMapTurnId}
             onRestoreMap={onRestoreMap}
+            onFlyTo={onFlyTo}
           />
         ))}
 

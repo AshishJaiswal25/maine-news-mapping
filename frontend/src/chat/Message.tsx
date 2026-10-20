@@ -8,7 +8,7 @@
 
 import Markdown from "react-markdown";
 
-import type { Answer } from "../api/types";
+import type { Answer, FocusPlace } from "../api/types";
 import { hasMapContent } from "../map/applySpec";
 import { useReveal } from "./useReveal";
 
@@ -24,9 +24,11 @@ interface Props {
   turn: Turn;
   isActiveMap: boolean;
   onRestoreMap: (turn: Turn) => void;
+  /** Flies the map to one of the answer's places. */
+  onFlyTo: (turn: Turn, place: FocusPlace) => void;
 }
 
-export function Message({ turn, isActiveMap, onRestoreMap }: Props) {
+export function Message({ turn, isActiveMap, onRestoreMap, onFlyTo }: Props) {
   // Called unconditionally: hooks cannot sit behind the early returns below.
   // A user turn or an error passes empty text and nothing animates.
   const animatable = turn.role === "assistant" && !turn.error;
@@ -80,6 +82,31 @@ export function Message({ turn, isActiveMap, onRestoreMap }: Props) {
           <>
             {answer.unanswerable_reason && (
               <p className="unanswerable">{answer.unanswerable_reason}</p>
+            )}
+
+            {/* The places the answer is about, above any table so they are in
+                reach without scrolling. Each flies the map there. */}
+            {answer.focus && answer.focus.length > 0 && (
+              <div className="place-chips">
+                {answer.focus.map((place, index) => (
+                  <button
+                    key={place.geoid}
+                    type="button"
+                    className="place-chip"
+                    style={{ animationDelay: `${index * 70}ms` }}
+                    title={`Show ${place.name} on the map`}
+                    onClick={() => onFlyTo(turn, place)}
+                  >
+                    <span className="place-chip-pin" aria-hidden="true" />
+                    {place.name}
+                    {place.stories !== null && (
+                      <em>
+                        {place.stories} {place.stories === 1 ? "story" : "stories"}
+                      </em>
+                    )}
+                  </button>
+                ))}
+              </div>
             )}
 
             {answer.rows.length > 0 && <RowTable rows={answer.rows} />}

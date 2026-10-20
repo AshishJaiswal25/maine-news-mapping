@@ -839,6 +839,21 @@ def test_ask_focus_is_the_places_the_fetches_were_scoped_to(news_fetch: Any) -> 
     assert focus([{"place": "Atlantis"}, {"county": "Narnia"}]) == []
 
 
+def test_ask_focus_places_carry_the_maps_name_and_count(news_fetch: Any) -> None:
+    places = news_fetch.focus_places([{"place": "Brewer"}, {"county": "Penobscot"}])
+    assert [p["geoid"] for p in places] == ["2301906000", "23019"]
+    assert [p["name"] for p in places] == ["Brewer", "Penobscot County"]
+    # The same counts the News map draws.
+    from src.news import query as news_query
+
+    cov = news_query.coverage(
+        news_fetch.open_news_store(), "about", municipalities=news_fetch._municipalities()
+    )
+    assert places[0]["stories"] == cov["town_values"]["2301906000"]
+    assert places[1]["stories"] == cov["county_values"]["23019"]
+    assert news_fetch.focus_places([{"topic": "health"}]) == []
+
+
 # --- rolling window ------------------------------------------------------------------
 
 

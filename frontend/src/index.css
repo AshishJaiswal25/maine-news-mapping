@@ -308,6 +308,92 @@ body {
   margin-right: 2px;
 }
 
+/* The places an Ask answer is about. Each flies the map there; they slide in
+   one after another when the answer finishes. */
+.place-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.place-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px 5px 9px;
+  border: 1px solid #c9dcf5;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1c5cab;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  animation: chip-in 320ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    transform 140ms ease;
+}
+.place-chip:hover {
+  background: #e8f2fc;
+  border-color: #6da7ec;
+  transform: translateY(-1px);
+}
+.place-chip:active {
+  transform: translateY(0);
+}
+.place-chip em {
+  font-style: normal;
+  font-weight: 500;
+  color: #5f6775;
+}
+.place-chip-pin {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #1c5cab;
+}
+/* A soft ring on the pin when hovered: "this goes to the map". */
+.place-chip:hover .place-chip-pin::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid #6da7ec;
+  animation: pin-ping 900ms ease-out infinite;
+}
+@keyframes chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes pin-ping {
+  from {
+    opacity: 0.9;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .place-chip,
+  .place-chip:hover .place-chip-pin::after {
+    animation: none;
+  }
+  .place-chip:hover {
+    transform: none;
+  }
+}
+
 .row-table-wrap {
   margin-top: 8px;
   overflow-x: auto;

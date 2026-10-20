@@ -4,7 +4,8 @@
  * Styled after Obsidian's graph view: a dark canvas, nodes that glow in their
  * own colour, faint curved links, and hover-to-focus - hovering a node fades
  * everything that is not its neighbour, so "which towns does this outlet
- * reach" is answered by pointing at it.
+ * reach" is answered by pointing at it. Dots then travel along the lit links,
+ * outlet to town, the way the stories went (storyFlow.ts).
  *
  * Imported piecemeal from echarts/core so only the graph chart, tooltip and
  * canvas renderer ship, not the whole library.
@@ -17,6 +18,7 @@ import { TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 
 import type { BuiltGraph, GraphNode, NetworkControls } from "./graph";
+import { type StoryFlow, linksFor, storyFlow } from "./storyFlow";
 
 echarts.use([GraphChart, TooltipComponent, CanvasRenderer]);
 
@@ -179,6 +181,10 @@ export function NetworkCanvas({ graph, look, selectedId, visible, onSelect }: Pr
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const indexRef = useRef(new Map<string, number>());
+  // Read by the hover handlers, which are registered once.
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+  const flowRef = useRef<StoryFlow | null>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -192,10 +198,26 @@ export function NetworkCanvas({ graph, look, selectedId, visible, onSelect }: Pr
     chart.getZr().on("click", (event) => {
       if (!event.target) onSelectRef.current(null);
     });
+
+    const flow = storyFlow(chart);
+    flowRef.current = flow;
+    chart.on("mouseover", (params) => {
+      if (params.dataType !== "node") return;
+      const { links, nodes } = graphRef.current;
+      const colours = new Map(nodes.map((node) => [node.id, node.colour]));
+      const id = String((params.data as { id: string }).id);
+      // A link is drawn in its outlet's colour, so its dots are too.
+      flow.start(links, linksFor(links, id), (link) => colours.get(link.source) ?? "#6b7280");
+    });
+    chart.on("mouseout", (params) => {
+      if (params.dataType === "node") flow.stop();
+    });
+    chart.on("globalout", () => flow.stop());
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(containerRef.current);
     return () => {
       observer.disconnect();
+      flow.stop();
       chart.dispose();
       chartRef.current = null;
     };
@@ -204,6 +226,8 @@ export function NetworkCanvas({ graph, look, selectedId, visible, onSelect }: Pr
   useEffect(() => {
     const nodes = orderedNodes(graph, look);
     indexRef.current = new Map(nodes.map((node, index) => [node.id, index]));
+    // New links mean new edge indexes; dots from the old ones would wander.
+    flowRef.current?.stop();
     chartRef.current?.setOption(optionFor(nodes, graph, look) as never, { notMerge: true });
   }, [graph, look]);
 
@@ -228,6 +252,7 @@ export function NetworkCanvas({ graph, look, selectedId, visible, onSelect }: Pr
   // Hidden behind another tab, the container has no size; re-measure on return.
   useEffect(() => {
     if (visible) chartRef.current?.resize();
+    else flowRef.current?.stop();
   }, [visible]);
 
   return <div ref={containerRef} className="network-canvas" />;

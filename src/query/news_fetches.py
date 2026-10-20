@@ -167,6 +167,34 @@ def place_focus(arguments_list: list[dict[str, Any]]) -> list[str]:
     return focus
 
 
+def focus_places(arguments_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The places an answer is about, named, each with its story count.
+
+    The count is the News map's: distinct stories mainly about the place in
+    the window, so a chip beside an answer agrees with the map it points at.
+    It is left empty when there is no news window to count from.
+    """
+    geoids = place_focus(arguments_list)
+    if not geoids:
+        return []
+    munis = _municipalities()
+    names = display_names(munis)
+    counts: dict[str, int] = {}
+    try:
+        cov = news_query.coverage(open_news_store(), "about", municipalities=munis)
+        counts = {**cov["town_values"], **cov["county_values"]}
+    except NewsUnavailableError:
+        pass
+    return [
+        {
+            "geoid": geoid,
+            "name": names.get(geoid) or _county_name(geoid[2:]),
+            "stories": counts.get(geoid) if counts else None,
+        }
+        for geoid in geoids
+    ]
+
+
 def _choropleth(
     title: str,
     town_values: dict[str, int],

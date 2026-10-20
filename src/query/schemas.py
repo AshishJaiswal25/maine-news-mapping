@@ -226,6 +226,18 @@ class MapSpec(BaseModel):
         return self
 
 
+class FocusPlace(BaseModel):
+    """A town or county an answer is about, for the map to fly to."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    geoid: str
+    name: str
+    stories: int | None = Field(
+        default=None, description="Stories mainly about the place in the window, as mapped."
+    )
+
+
 class Answer(BaseModel):
     """A grounded response to one natural-language question."""
 
@@ -247,11 +259,11 @@ class Answer(BaseModel):
     map_spec: MapSpec = Field(
         default_factory=lambda: MapSpec.none("No map was produced for this answer.")
     )
-    focus: list[str] = Field(
+    focus: list[FocusPlace] = Field(
         default_factory=list,
         description=(
-            "GEOIDs of the towns or counties the fetches were scoped to, for the map "
-            "to zoom to. Empty for a statewide question."
+            "The towns or counties the fetches were scoped to, for the map to zoom "
+            "to. Empty for a statewide question."
         ),
     )
     unanswerable_reason: str | None = Field(
