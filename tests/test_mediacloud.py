@@ -164,6 +164,43 @@ class TestFailureHandling:
         assert note is not None and "unreachable" in note
 
 
+class TestWindowListingRetries:
+    """The daily run lists a whole day at once; one slow reply must not end it."""
+
+    def _api(self, failures: list[Exception]) -> Any:
+        class FakeApi:
+            calls = 0
+
+            def story_list(self, *a: Any, **k: Any) -> tuple[list[dict[str, Any]], None]:
+                FakeApi.calls += 1
+                if failures:
+                    raise failures.pop(0)
+                return [{"id": "s1"}], None
+
+        return FakeApi()
+
+    def test_a_timeout_is_waited_out_and_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import datetime as dt
+
+        api = self._api([TimeoutError("Read timed out. (read timeout=60)")])
+        monkeypatch.setattr(mediacloud, "_search_api", lambda: api)
+        slept: list[float] = []
+        monkeypatch.setattr("time.sleep", slept.append)
+        stories = list(mediacloud.iter_window(dt.date(2026, 10, 22), dt.date(2026, 10, 22)))
+        assert stories == [{"id": "s1"}]
+        assert type(api).calls == 2 and slept == [mediacloud.RATE_LIMIT_BACKOFF_S[0]]
+
+    def test_a_real_error_still_fails_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import datetime as dt
+
+        api = self._api([ValueError("403 Forbidden: key lacks access")])
+        monkeypatch.setattr(mediacloud, "_search_api", lambda: api)
+        monkeypatch.setattr("time.sleep", lambda s: None)
+        with pytest.raises(mediacloud.MediaCloudError, match="403"):
+            list(mediacloud.iter_window(dt.date(2026, 10, 22), dt.date(2026, 10, 22)))
+        assert type(api).calls == 1
+
+
 class TestMaineScoping:
     def test_queries_are_scoped_to_the_maine_collection(self) -> None:
         """A national paper mentioning a Maine town is not evidence the town has

@@ -180,6 +180,17 @@ def _is_rate_limited(exc: Exception) -> bool:
     return "429" in text or "rate limit" in text
 
 
+# Failures that clear up on their own: Media Cloud answering slowly (Oct 23's
+# run died on one 60-second read timeout), a dropped connection, or a gateway
+# error while the service restarts. Worth the same waits as a rate limit.
+_TRANSIENT = ("timed out", "timeout", "connection", "502", "503", "504")
+
+
+def _is_transient(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return _is_rate_limited(exc) or any(marker in text for marker in _TRANSIENT)
+
+
 def iter_window(
     start: dt.date, end: dt.date, *, expanded: bool | None = None
 ) -> Iterator[dict[str, Any]]:
@@ -215,9 +226,10 @@ def iter_window(
                 )
                 break
             except Exception as exc:
-                if wait is None or not _is_rate_limited(exc):
+                if wait is None or not _is_transient(exc):
                     raise MediaCloudError(f"Media Cloud story listing failed: {exc}") from exc
-                log.info("mediacloud.rate_limited", attempt=attempt + 1, sleep_s=wait)
+                event = "mediacloud.rate_limited" if _is_rate_limited(exc) else "mediacloud.retry"
+                log.info(event, attempt=attempt + 1, sleep_s=wait, error=str(exc)[:200])
                 time.sleep(wait)
 
         page += 1
