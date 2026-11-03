@@ -31,7 +31,42 @@ export const DESERT_COLOURS: Record<DesertCategoryId, string> = {
 /** County shading: share of residents in a desert, light to dark orange. */
 export const DESERT_RAMP = ["#fbd3b0", "#f5ad72", "#eb8a3e", "#c9601f", "#a8380f"] as const;
 
-export function desertSymbolFor(category: DesertCategoryId): Symbol {
+/**
+ * Which categories the town map shows: null for all of them, or exactly the
+ * ones the reader switched on. "All" is its own state rather than every switch
+ * being on, so switching one kind on shows only that kind, in one click.
+ */
+export type DesertFilter = ReadonlySet<DesertCategoryId> | null;
+
+/** What a place in a category the reader has not switched on is drawn as. */
+export const DESERT_HIDDEN = "hidden";
+
+export function desertShown(filter: DesertFilter, category: DesertCategoryId): boolean {
+  return filter === null || filter.has(category);
+}
+
+/** The filter after one category's switch is flipped. */
+export function toggleDesertCategory(
+  filter: DesertFilter,
+  category: DesertCategoryId,
+  on: boolean,
+): Set<DesertCategoryId> {
+  const next = new Set(filter ?? []);
+  if (on) next.add(category);
+  else next.delete(category);
+  return next;
+}
+
+export function desertSymbolFor(category: DesertCategoryId | typeof DESERT_HIDDEN): Symbol {
+  // Faint rather than empty, so the state keeps its shape around the kinds
+  // that are shown, and nothing reads as one of the categories.
+  if (category === DESERT_HIDDEN) {
+    return {
+      type: "simple-fill",
+      color: [240, 239, 236, 0.3],
+      outline: { color: COLOURS.quietOutline, width: 0.4 },
+    };
+  }
   const colour = DESERT_COLOURS[category];
   switch (category) {
     case "cant_tell":
@@ -69,10 +104,10 @@ export function desertCountySymbolFor(value: number, breaks: number[]): Symbol {
   };
 }
 
-/** Town legend: every category that appears, in the API's order. */
-export function desertLegend(deserts: NewsDeserts): LegendEntry[] {
+/** Town legend: every category that appears and is shown, in the API's order. */
+export function desertLegend(deserts: NewsDeserts, filter: DesertFilter = null): LegendEntry[] {
   return deserts.categories
-    .filter((category) => category.places > 0)
+    .filter((category) => category.places > 0 && desertShown(filter, category.id))
     .map((category) => ({
       label: category.label,
       swatch: DESERT_COLOURS[category.id],
@@ -100,10 +135,17 @@ export function desertCountyLegend(deserts: NewsDeserts): LegendEntry[] {
   return entries;
 }
 
-/** The desert payload as the MapSpec the map already knows how to draw. */
-export function desertSpec(deserts: NewsDeserts): MapSpec {
+/**
+ * The desert payload as the MapSpec the map already knows how to draw. A
+ * filter fades the towns in the categories it leaves out; counties keep their
+ * share of residents in deserts, which no one category decides.
+ */
+export function desertSpec(deserts: NewsDeserts, filter: DesertFilter = null): MapSpec {
   const categories = Object.fromEntries(
-    Object.entries(deserts.places).map(([geoid, place]) => [geoid, place.category]),
+    Object.entries(deserts.places).map(([geoid, place]) => [
+      geoid,
+      desertShown(filter, place.category) ? place.category : DESERT_HIDDEN,
+    ]),
   );
   // Values exist so the spec counts as drawable; the categories decide the fill.
   const values = Object.fromEntries(
@@ -139,7 +181,7 @@ export function desertSpec(deserts: NewsDeserts): MapSpec {
       title,
       show: true,
       complete: true,
-      entries: desertLegend(deserts),
+      entries: desertLegend(deserts, filter),
       county_entries: desertCountyLegend(deserts),
     },
     popup: { title_field: null, fields: [] },

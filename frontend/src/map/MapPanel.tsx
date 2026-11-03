@@ -165,8 +165,14 @@ export function MapPanel({
   const [countiesAvailable, setCountiesAvailable] = useState(false);
   const [countyNames, setCountyNames] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  // The place under the pointer, named the way the panel names it.
-  const [hover, setHover] = useState<{ name: string; x: number; y: number } | null>(null);
+  // The place under the pointer, named the way the panel names it, with a
+  // town's county under its name.
+  const [hover, setHover] = useState<{
+    name: string;
+    county?: string;
+    x: number;
+    y: number;
+  } | null>(null);
   // Read inside the view's click handler, which is registered once.
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
@@ -385,7 +391,13 @@ export function MapPanel({
                   ? townNames[geoid]
                   : countyByGeoid.get(geoid)?.name
                 : undefined;
-              setHover(name ? { name, x, y } : null);
+              // A town's GEOID starts with its county's, so the county
+              // needs no lookup table of its own.
+              const county =
+                geoid && target === layer
+                  ? countyByGeoid.get(geoid.slice(0, 5))?.full_name
+                  : undefined;
+              setHover(name ? { name, county, x, y } : null);
               if (containerRef.current) containerRef.current.style.cursor = name ? "pointer" : "";
             })
             .catch(() => undefined)
@@ -581,6 +593,7 @@ export function MapPanel({
       {hover && (
         <div className="map-hover" style={{ left: hover.x + 14, top: hover.y + 14 }}>
           {hover.name}
+          {hover.county && <small>{hover.county}</small>}
         </div>
       )}
 

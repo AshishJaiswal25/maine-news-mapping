@@ -7,7 +7,14 @@ import { describe, expect, it } from "vitest";
 
 import type { NewsDeserts, SurveyNote } from "../api/types";
 import { countyRendererFor, rendererFor } from "./applySpec";
-import { DESERT_COLOURS, DESERT_RAMP, desertRampColourFor, desertSpec } from "./deserts";
+import {
+  DESERT_COLOURS,
+  DESERT_RAMP,
+  desertRampColourFor,
+  desertShown,
+  desertSpec,
+  toggleDesertCategory,
+} from "./deserts";
 import { COLOURS, legendFor } from "./stateColouring";
 
 const note: SurveyNote = {
@@ -82,5 +89,36 @@ describe("desert map", () => {
     const county = legendFor(spec, "county");
     expect(county[0].label).toBe("up to 10% of residents in deserts");
     expect(county.at(-1)?.hatched).toBe(true);
+  });
+});
+
+describe("desert filter", () => {
+  it("shows every kind until one is switched on, then only those switched on", () => {
+    expect(desertShown(null, "civic_desert")).toBe(true);
+    const civic = toggleDesertCategory(null, "civic_desert", true);
+    expect([...civic]).toEqual(["civic_desert"]);
+    expect(desertShown(civic, "covered")).toBe(false);
+    const both = toggleDesertCategory(civic, "news_desert", true);
+    expect(desertShown(both, "news_desert")).toBe(true);
+    // Switching the last one off shows nothing, not everything: only "All" does that.
+    expect(toggleDesertCategory(civic, "civic_desert", false).size).toBe(0);
+  });
+
+  it("fades the towns it leaves out and drops them from the legend", () => {
+    const spec = desertSpec(deserts, new Set(["news_desert"]));
+    const renderer = rendererFor(spec, [], note);
+    const symbolOf = (geoid: string) =>
+      renderer.uniqueValueInfos.find((info) => info.value === geoid)?.symbol;
+    expect(symbolOf("2301906000")?.color).toBe(DESERT_COLOURS.news_desert);
+    const faded = symbolOf("2301904000");
+    expect(faded?.color).toEqual([240, 239, 236, 0.3]);
+    // Not hatched: a faded town makes no claim, unlike "can't tell".
+    expect(symbolOf("2300560545")?.style).toBeUndefined();
+    expect(legendFor(spec, "town").map((entry) => entry.label)).toEqual(["News desert"]);
+  });
+
+  it("leaves the county shading alone", () => {
+    const filtered = countyRendererFor(desertSpec(deserts, new Set(["news_desert"])), [], note);
+    expect(filtered).toEqual(countyRendererFor(desertSpec(deserts), [], note));
   });
 });

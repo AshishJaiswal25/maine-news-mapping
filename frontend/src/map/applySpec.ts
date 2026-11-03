@@ -17,7 +17,7 @@
 
 import type { DesertCategoryId, MapSpec, Municipality, SurveyNote } from "../api/types";
 import { rollUpToCounties } from "./aggregate";
-import { desertCountySymbolFor, desertSymbolFor } from "./deserts";
+import { type DESERT_HIDDEN, desertCountySymbolFor, desertSymbolFor } from "./deserts";
 import {
   type Symbol,
   countySymbolFor,
@@ -59,7 +59,7 @@ export function rendererFor(
       defaultSymbol: symbolFor("not_surveyed"),
       uniqueValueInfos: Object.entries(categories).map(([geoid, category]) => ({
         value: geoid,
-        symbol: desertSymbolFor(category as DesertCategoryId),
+        symbol: desertSymbolFor(category as DesertCategoryId | typeof DESERT_HIDDEN),
       })),
     };
   }

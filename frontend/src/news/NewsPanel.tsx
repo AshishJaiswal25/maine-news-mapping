@@ -21,6 +21,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { ApiError, fetchNewsStories } from "../api/client";
 import type {
+  DesertCategoryId,
   Municipality,
   StoryBreakdownRow,
   NewsCoverage,
@@ -31,7 +32,12 @@ import type {
   NewsView,
   SelectedPlace,
 } from "../api/types";
-import { DESERT_COLOURS } from "../map/deserts";
+import {
+  DESERT_COLOURS,
+  type DesertFilter,
+  desertShown,
+  toggleDesertCategory,
+} from "../map/deserts";
 import { displayNames } from "../map/names";
 import { donutSlices } from "./donut";
 
@@ -43,6 +49,8 @@ interface Props {
   summary: NewsSummary | null;
   coverage: NewsCoverage | null;
   deserts: NewsDeserts | null;
+  desertFilter: DesertFilter;
+  onDesertFilter: (filter: DesertFilter) => void;
   error: string | null;
   selected: SelectedPlace | null;
   onSelect: (place: SelectedPlace) => void;
@@ -72,6 +80,8 @@ export function NewsPanel({
   summary,
   coverage,
   deserts,
+  desertFilter,
+  onDesertFilter,
   error,
   selected,
   onSelect,
@@ -270,7 +280,13 @@ export function NewsPanel({
             )}
           </section>
         ) : view === "deserts" ? (
-          <DesertSummary deserts={deserts} countyNames={countyNames} />
+          <DesertSummary
+            deserts={deserts}
+            countyNames={countyNames}
+            filter={desertFilter}
+            onFilter={onDesertFilter}
+            level={level}
+          />
         ) : (
           <section className="news-section">
             <h3 className="news-subhead">
@@ -341,17 +357,41 @@ export function NewsPanel({
 const fmt = (value: number | null | undefined) =>
   value === null || value === undefined ? "–" : value.toLocaleString();
 
-/** The rule, the headline and every category, as text beside the map. */
+// The two deserts stay in view. The other kinds, the rule behind them and
+// what the map measures fold away under "See more", so the stories chart
+// below is in view too.
+const ALWAYS_LISTED: ReadonlySet<DesertCategoryId> = new Set(["civic_desert", "news_desert"]);
+
+/**
+ * The rule, the headline and every category, as text beside the map, each
+ * category with a switch that shows only the kinds switched on.
+ */
 function DesertSummary({
   deserts,
   countyNames,
+  filter,
+  onFilter,
+  level,
 }: {
   deserts: NewsDeserts | null;
   countyNames: Record<string, string>;
+  filter: DesertFilter;
+  onFilter: (filter: DesertFilter) => void;
+  level: SelectedPlace["level"];
 }) {
+  const [more, setMore] = useState(false);
   if (!deserts) return <p className="hint news-section">Loading the desert map…</p>;
   const { headline, rule } = deserts;
+  // A kind that is switched on stays listed when the rest fold, so its switch
+  // can always be turned off again.
+  const listed = deserts.categories.filter(
+    (category) => more || ALWAYS_LISTED.has(category.id) || (filter?.has(category.id) ?? false),
+  );
+  const folded = deserts.categories.length - listed.length;
   const minimum = rule.covered_minimum;
+  // Counties are shaded by their share of residents in deserts, which no one
+  // category decides, so the switches work on the town map only.
+  const countyLevel = level === "county";
   return (
     <section className="news-section desert-summary">
       {headline.desert_population !== null && (
@@ -362,8 +402,36 @@ function DesertSummary({
         </p>
       )}
       <ul className="desert-list">
-        {deserts.categories.map((category) => (
-          <li key={category.id} className={category.on_scale ? "" : "is-off-scale"}>
+        <li className="desert-all">
+          <span className="desert-name">
+            <strong>All</strong>
+            <small>
+              {countyLevel
+                ? "Switch the map to Towns to show one kind of place at a time."
+                : "Every kind of place. Switch one on below to see only that kind."}
+            </small>
+          </span>
+          <label className={`switch${countyLevel ? " is-disabled" : ""}`}>
+            <input
+              type="checkbox"
+              checked={filter === null}
+              disabled={countyLevel}
+              aria-label="Show every kind of place"
+              onChange={(event) => onFilter(event.target.checked ? null : new Set())}
+            />
+            <span className="track" />
+          </label>
+        </li>
+        {listed.map((category) => (
+          <li
+            key={category.id}
+            className={[
+              category.on_scale ? "" : "is-off-scale",
+              countyLevel || desertShown(filter, category.id) ? "" : "is-faded",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          >
             <span
               className={`swatch${category.id === "cant_tell" ? " swatch-hatched" : ""}`}
               style={{ background: DESERT_COLOURS[category.id] }}
@@ -376,19 +444,45 @@ function DesertSummary({
               {category.places}
               {category.population !== null && <small>{fmt(category.population)} people</small>}
             </span>
+            <label className={`switch${countyLevel ? " is-disabled" : ""}`}>
+              <input
+                type="checkbox"
+                checked={filter !== null && filter.has(category.id)}
+                disabled={countyLevel}
+                aria-label={`Show ${category.label}`}
+                onChange={(event) =>
+                  onFilter(toggleDesertCategory(filter, category.id, event.target.checked))
+                }
+              />
+              <span className="track" />
+            </label>
           </li>
         ))}
       </ul>
-      <p className="hint">
-        Covered means at least {minimum} {minimum === 1 ? "story" : "stories"} mainly about the
-        place's local government or schools in the window, about one a month.
-        {deserts.blind_counties.length > 0 &&
-          ` Can't tell: no outlet based in ${deserts.blind_counties
-            .map((geoid) => `${countyNames[geoid] ?? geoid} County`)
-            .join(", ")} is in Media Cloud's index, and neither are some towns' own papers.`}
-      </p>
-      <p className="hint">{deserts.caveat}</p>
-      {deserts.population_source && <p className="hint">Population: {deserts.population_source}.</p>}
+      {(more || folded > 0) && (
+        <button
+          type="button"
+          className={`link-button desert-more${more ? " is-open" : ""}`}
+          aria-expanded={more}
+          onClick={() => setMore(!more)}
+        >
+          {more ? "See less" : `See more: ${folded} other kinds of place, and how this is measured`}
+        </button>
+      )}
+      {more && (
+        <p className="hint">
+          Covered means at least {minimum} {minimum === 1 ? "story" : "stories"} mainly about the
+          place's local government or schools in the window, about one a month.
+          {deserts.blind_counties.length > 0 &&
+            ` Can't tell: no outlet based in ${deserts.blind_counties
+              .map((geoid) => `${countyNames[geoid] ?? geoid} County`)
+              .join(", ")} is in Media Cloud's index, and neither are some towns' own papers.`}
+        </p>
+      )}
+      {more && <p className="hint">{deserts.caveat}</p>}
+      {more && deserts.population_source && (
+        <p className="hint">Population: {deserts.population_source}.</p>
+      )}
     </section>
   );
 }

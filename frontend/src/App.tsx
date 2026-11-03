@@ -40,7 +40,7 @@ import { ChatPanel } from "./chat/ChatPanel";
 import type { Turn } from "./chat/Message";
 import { MapPanel } from "./map/MapPanel";
 import { hasMapContent } from "./map/applySpec";
-import { desertSpec } from "./map/deserts";
+import { type DesertFilter, desertSpec } from "./map/deserts";
 import { NetworkView } from "./network/NetworkView";
 import { NewsPanel } from "./news/NewsPanel";
 import { type EntryTarget, Landing } from "./landing/Landing";
@@ -191,6 +191,8 @@ export default function App() {
   const [includeMentioned, setIncludeMentioned] = useState(false);
   const [coverage, setCoverage] = useState<NewsCoverage | null>(null);
   const [deserts, setDeserts] = useState<NewsDeserts | null>(null);
+  // The desert categories the town map shows; null shows them all.
+  const [desertFilter, setDesertFilter] = useState<DesertFilter>(null);
   const [summary, setSummary] = useState<NewsSummary | null>(null);
   const [newsError, setNewsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedPlace | null>(null);
@@ -263,10 +265,12 @@ export default function App() {
 
   const news = useMemo(() => {
     if (view === "deserts") {
-      return deserts ? { spec: desertSpec(deserts), note: newsNote(deserts.caveat) } : null;
+      return deserts
+        ? { spec: desertSpec(deserts, desertFilter), note: newsNote(deserts.caveat) }
+        : null;
     }
     return coverage ? { spec: newsSpec(coverage), note: newsNote(coverage.caveat) } : null;
-  }, [view, coverage, deserts]);
+  }, [view, coverage, deserts, desertFilter]);
 
   // An answer that drew nothing leaves the week's news map in place, rather than
   // a blank state map that would read as "nothing here was ever looked at".
@@ -322,6 +326,8 @@ export default function App() {
               summary={summary}
               coverage={coverage}
               deserts={deserts}
+              desertFilter={desertFilter}
+              onDesertFilter={setDesertFilter}
               error={newsError}
               selected={selected}
               onSelect={setSelected}
