@@ -386,9 +386,22 @@
   padding: 12px 16px;
   border-bottom: 1px solid var(--nw-line-soft);
 }
+/* The search and, under it, the dates the graph is built from. */
+.nw-search-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 0 1 330px;
+  min-width: 0;
+}
 .nw-search {
   position: relative;
-  flex: 0 1 280px;
+}
+/* A new range loading: the old graph stays, dimmed, until it arrives. */
+.nw-stage.is-updating .nw-canvas-wrap,
+.nw-stage.is-updating .nw-stats {
+  opacity: 0.55;
+  transition: opacity 0.15s;
 }
 .nw-search input {
   width: 100%;

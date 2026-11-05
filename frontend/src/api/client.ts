@@ -9,6 +9,7 @@ import type {
   NetworkData,
   NewsCoverage,
   NewsDeserts,
+  NewsPeriod,
   NewsStories,
   NewsSummary,
   NewsView,
@@ -63,15 +64,27 @@ export function boundariesUrl(level: MapLevel = "town"): string {
   return level === "county" ? `${BASE}/boundaries/county` : `${BASE}/boundaries`;
 }
 
-export async function fetchNewsSummary(): Promise<NewsSummary> {
-  return (await unwrap(await fetch(`${BASE}/news/summary`))) as NewsSummary;
+/** A period's bounds as query parameters; an open bound is left out. */
+function addPeriod(params: URLSearchParams, period: NewsPeriod | null): URLSearchParams {
+  if (period?.start) params.set("start", period.start);
+  if (period?.end) params.set("end", period.end);
+  return params;
+}
+
+export async function fetchNewsSummary(period: NewsPeriod | null = null): Promise<NewsSummary> {
+  const query = addPeriod(new URLSearchParams(), period).toString();
+  return (await unwrap(await fetch(`${BASE}/news/summary${query ? `?${query}` : ""}`))) as NewsSummary;
 }
 
 export async function fetchNewsCoverage(
   view: NewsView,
   includeMentioned: boolean,
+  period: NewsPeriod | null = null,
 ): Promise<NewsCoverage> {
-  const params = new URLSearchParams({ view, include_mentioned: String(includeMentioned) });
+  const params = addPeriod(
+    new URLSearchParams({ view, include_mentioned: String(includeMentioned) }),
+    period,
+  );
   return (await unwrap(await fetch(`${BASE}/news/coverage?${params}`))) as NewsCoverage;
 }
 
@@ -81,14 +94,18 @@ export async function fetchNewsStories(
   includeMentioned: boolean,
   limit = 200,
   allScopes = false,
+  period: NewsPeriod | null = null,
 ): Promise<NewsStories> {
-  const params = new URLSearchParams({
-    geoid,
-    view,
-    include_mentioned: String(includeMentioned),
-    limit: String(limit),
-    all_scopes: String(allScopes),
-  });
+  const params = addPeriod(
+    new URLSearchParams({
+      geoid,
+      view,
+      include_mentioned: String(includeMentioned),
+      limit: String(limit),
+      all_scopes: String(allScopes),
+    }),
+    period,
+  );
   return (await unwrap(await fetch(`${BASE}/news/stories?${params}`))) as NewsStories;
 }
 
@@ -96,6 +113,7 @@ export async function fetchNewsDeserts(): Promise<NewsDeserts> {
   return (await unwrap(await fetch(`${BASE}/news/deserts`))) as NewsDeserts;
 }
 
-export async function fetchNewsNetwork(): Promise<NetworkData> {
-  return (await unwrap(await fetch(`${BASE}/news/network`))) as NetworkData;
+export async function fetchNewsNetwork(period: NewsPeriod | null = null): Promise<NetworkData> {
+  const query = addPeriod(new URLSearchParams(), period).toString();
+  return (await unwrap(await fetch(`${BASE}/news/network${query ? `?${query}` : ""}`))) as NetworkData;
 }

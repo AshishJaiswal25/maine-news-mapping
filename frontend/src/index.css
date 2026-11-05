@@ -571,13 +571,21 @@ body {
 
 /* Town search, beside the zoom buttons and clear of the layers panel. White
    and blue, like the hover label. */
-.town-search {
+/* The town search and, under it, the dates, in one column over the map. */
+.map-search-stack {
   position: absolute;
   top: 15px;
   left: 58px;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   width: min(300px, calc(100% - 300px));
-  min-width: 180px;
+  min-width: 220px;
+}
+.town-search {
+  position: relative;
+  z-index: 1;
 }
 .town-search input {
   width: 100%;
@@ -628,6 +636,11 @@ body {
   color: #1c5cab;
 }
 .town-search-list {
+  /* Over the dates below, rather than pushing them down. */
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
   margin: 6px 0 0;
   padding: 4px;
   list-style: none;
@@ -663,6 +676,111 @@ body {
 .town-search-list li.town-search-empty {
   color: #6b7280;
   cursor: default;
+}
+
+.date-range {
+  padding: 8px 10px 9px;
+  border: 1px solid #c9dcf5;
+  border-radius: 9px;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(28, 92, 171, 0.14);
+}
+/* Narrowed to some days: the edge says the map is not the whole window. */
+.date-range.is-set {
+  border-color: #6da7ec;
+  box-shadow: 0 0 0 2px rgba(109, 167, 236, 0.22), 0 2px 8px rgba(28, 92, 171, 0.14);
+}
+.date-range-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  min-height: 18px;
+  margin-bottom: 5px;
+  color: #16181d;
+  font-size: 12px;
+  font-weight: 600;
+}
+.date-range-clear {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1c5cab;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.date-range-clear:hover {
+  text-decoration: underline;
+}
+.date-range-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.date-range-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  color: #6b7280;
+  font-size: 11px;
+}
+.date-range-fields input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid #c9dcf5;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #16181d;
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.date-range-fields input:focus {
+  border-color: #6da7ec;
+  box-shadow: 0 0 0 3px rgba(109, 167, 236, 0.28);
+}
+.date-range-error {
+  margin: 6px 0 0;
+  color: #a8380f;
+  font-size: 11.5px;
+}
+/* The toolbar's form: one row, no card, the labels beside their boxes. */
+.date-range.is-compact,
+.date-range.is-compact.is-set {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.date-range.is-compact .date-range-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.date-range.is-compact .date-range-fields label {
+  flex: 1 1 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.date-range.is-compact .date-range-fields input {
+  height: 28px;
+}
+.date-range.is-compact.is-set .date-range-fields input {
+  border-color: #6da7ec;
+}
+.date-range.is-compact .date-range-clear {
+  flex: none;
+  font-size: 11.5px;
+}
+.date-range.is-compact .date-range-error {
+  margin-top: 4px;
 }
 
 .map-overlay {

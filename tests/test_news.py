@@ -394,6 +394,78 @@ def test_stories_for_a_county_include_its_towns(store: NewsStore, gazetteer: Gaz
     assert sorted(result["stories"][0]["outlets"]) == ["bangordailynews.com", "pressherald.com"]
 
 
+def _seed_later_bangor_story(store: NewsStore, gazetteer: Gazetteer) -> None:
+    """_seed, plus a second Bangor story from the same outlet two days later."""
+    _seed(store, gazetteer)
+    run = next(iter(store.geotag_runs().values()))
+    store.upsert_stories(
+        [story("4", "Bangor council sets a budget hearing", published="2026-10-03")]
+    )
+    store.replace_groups(dedup.group_stories(store.stories()))
+    tags, _ = resolve_tags(
+        {
+            "scope": "local",
+            "places": [
+                {"name": "Bangor", "county": "Penobscot", "role": "primary", "evidence": "c"}
+            ],
+            "counties": [],
+        },
+        gazetteer,
+        "4",
+    )
+    store.save_geotag({**run, "group_id": "4", "scope": "local"}, tags)
+
+
+def test_a_date_range_counts_only_the_stories_dated_inside_it(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed_later_bangor_story(store, gazetteer)
+    bangor, brewer = "2301904000", "2301906000"
+
+    def about(**days: str) -> dict[str, int]:
+        return query.coverage(store, "about", municipalities=municipalities, **days)["town_values"]
+
+    assert about()[bangor] == 2
+    assert about(start="2026-10-03", end="2026-10-03")[bangor] == 1
+    assert about(start="2026-10-03")[brewer] == 0
+    # Either bound may be left out, and both are inclusive.
+    assert about(end="2026-10-01") == {**about(), bangor: 1}
+    assert sum(about(start="2026-10-04").values()) == 0
+
+    published = query.coverage(
+        store, "published", municipalities=municipalities, start="2026-10-02"
+    )
+    assert published["town_values"][bangor] == 1
+    assert published["period"] == {"start": "2026-10-02", "end": None}
+
+    later = query.stories_for(store, bangor, "about", start="2026-10-02")
+    assert [row["group_id"] for row in later["stories"]] == ["4"]
+    assert query.stories_for(store, "23019", "about", end="2026-09-30")["total"] == 0
+
+
+def test_a_date_range_narrows_the_counts_beside_the_map(
+    store: NewsStore, gazetteer: Gazetteer
+) -> None:
+    _seed_later_bangor_story(store, gazetteer)
+    # Over every day, the range's counts are the window's.
+    assert store.counts_between("0000-00-00", "9999-12-31") == store.counts()
+
+    first_day = query.summary(store, "2026-10-01", "2026-10-01")
+    # The syndicated story comes whole, both copies, and the untagged Machias one.
+    assert first_day["counts"]["groups"] == 2
+    assert first_day["counts"]["stories"] == 3
+    assert first_day["counts"]["merged_copies"] == 1
+
+    later = query.summary(store, "2026-10-02")
+    assert later["counts"]["groups"] == 1
+    assert later["counts"]["outlets"] == 1
+    breakdown = {row["id"]: row["stories"] for row in later["breakdown"]}
+    assert breakdown["on_map"] == 1
+    assert sum(breakdown.values()) == later["counts"]["groups"]
+    assert later["period"] == {"start": "2026-10-02", "end": None}
+    assert query.summary(store)["period"] is None
+
+
 def test_regrouping_drops_orphaned_tags(store: NewsStore, gazetteer: Gazetteer) -> None:
     _seed(store, gazetteer)
     assert store.geotags()
@@ -442,6 +514,29 @@ def test_network_links_each_outlet_copy_to_tagged_places(
     machias = next(p for p in graph["places"] if p["geoid"] == "2302945000")
     assert machias["stories"] == 0
     assert all(link["stories"] == 1 for link in graph["links"])
+
+
+def test_network_for_a_date_range_is_built_from_the_stories_inside_it(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed_later_bangor_story(store, gazetteer)
+    counties = {"23019": "Penobscot County"}
+    whole = query.network(store, municipalities=municipalities, county_names=counties)
+    later = query.network(
+        store, municipalities=municipalities, county_names=counties, start="2026-10-02"
+    )
+    assert len(whole["story_ids"]) == 2
+    # Only the later Bangor story: one outlet, one link, one town with a story.
+    assert later["story_ids"] == ["4"]
+    assert [outlet["domain"] for outlet in later["outlets"]] == ["bangordailynews.com"]
+    assert [(link["source"], link["target"]) for link in later["links"]] == [
+        ("o:bangordailynews.com", "p:2301904000")
+    ]
+    stories = {place["geoid"]: place["stories"] for place in later["places"]}
+    assert stories["2301904000"] == 1 and stories["2301906000"] == 0
+    assert later["total_groups"] == 1
+    assert sum(topic["stories"] for topic in later["topics"]) == 1
+    assert later["period"] == {"start": "2026-10-02", "end": None}
 
 
 def test_network_county_links_count_a_story_once_per_county(

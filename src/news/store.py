@@ -308,6 +308,15 @@ class NewsStore:
                 entry["canonical"] = member
         return list(grouped.values())
 
+    def group_days(self) -> dict[str, str]:
+        """Each group's day: its canonical story's date, the one its listing shows."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT m.group_id, substr(s.published_at, 1, 10) AS day FROM group_members m "
+                "JOIN stories s ON s.id = m.story_id WHERE m.reason = 'canonical'"
+            ).fetchall()
+        return {row["group_id"]: row["day"] for row in rows}
+
     # --- geotags ---------------------------------------------------------------
 
     def groups_needing_geotag(self) -> list[str]:
@@ -480,4 +489,48 @@ class NewsStore:
                         "SELECT status, COUNT(*) AS n FROM topic_runs GROUP BY status"
                     )
                 },
+            }
+
+    def counts_between(self, start: str, end: str) -> dict[str, Any]:
+        """``counts`` for the groups whose day falls between two dates, inclusive.
+
+        A group comes whole, every copy with it, so stories still equal distinct
+        stories plus merged copies. Spend stays the window's: it was paid once.
+        """
+        period = (
+            "WITH g AS (SELECT m.group_id FROM group_members m "
+            "JOIN stories s ON s.id = m.story_id WHERE m.reason = 'canonical' "
+            "AND substr(s.published_at, 1, 10) BETWEEN :start AND :end), "
+            "members AS (SELECT s.* FROM group_members m JOIN g ON g.group_id = m.group_id "
+            "JOIN stories s ON s.id = m.story_id) "
+        )
+        days = {"start": start, "end": end}
+        with self._connect() as conn:
+            one = lambda sql: conn.execute(period + sql, days).fetchone()[0]  # noqa: E731
+            by_status = lambda sql: {  # noqa: E731
+                row["status"]: row["n"] for row in conn.execute(period + sql, days)
+            }
+            stories = one("SELECT COUNT(*) FROM members")
+            groups = one("SELECT COUNT(*) FROM g")
+            return {
+                "stories": stories,
+                "outlets": one("SELECT COUNT(DISTINCT domain) FROM members"),
+                "text": by_status(
+                    "SELECT t.status, COUNT(*) AS n FROM members "
+                    "JOIN article_texts t ON t.story_id = members.id GROUP BY t.status"
+                ),
+                "groups": groups,
+                "merged_copies": stories - groups,
+                "geotag_runs": by_status(
+                    "SELECT r.status, COUNT(*) AS n FROM geotag_runs r "
+                    "JOIN g ON g.group_id = r.group_id GROUP BY r.status"
+                ),
+                "geotag_cost_usd": round(self.spent_usd(), 4),
+                "tagged_places": one(
+                    "SELECT COUNT(*) FROM geotags t JOIN g ON g.group_id = t.group_id"
+                ),
+                "topic_runs": by_status(
+                    "SELECT r.status, COUNT(*) AS n FROM topic_runs r "
+                    "JOIN g ON g.group_id = r.group_id GROUP BY r.status"
+                ),
             }

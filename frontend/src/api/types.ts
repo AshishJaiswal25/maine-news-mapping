@@ -210,10 +210,20 @@ export interface NewsWindow {
   days: number;
 }
 
+/**
+ * Days within the window to count stories from, inclusive, as YYYY-MM-DD.
+ * A null bound is open: from a day on, or up to one. Both null is the window.
+ */
+export interface NewsPeriod {
+  start: string | null;
+  end: string | null;
+}
+
 export interface NewsCoverage {
   view: NewsView;
   include_mentioned: boolean;
   window: NewsWindow | null;
+  period?: NewsPeriod | null;
   town_values: Record<string, number>;
   county_values: Record<string, number>;
   breaks: number[];
@@ -254,6 +264,8 @@ export interface StoryBreakdownRow {
 
 export interface NewsSummary {
   window: NewsWindow | null;
+  /** The days the counts and breakdown cover, when narrower than the window. */
+  period?: NewsPeriod | null;
   ingested_at: string | null;
   counts: {
     stories: number;
@@ -354,6 +366,8 @@ export interface NetworkOutletTopic {
 
 export interface NetworkData {
   window: NewsWindow | null;
+  /** The days the graph was built from, when narrower than the window. */
+  period?: NewsPeriod | null;
   outlets: NetworkOutlet[];
   places: NetworkPlace[];
   links: NetworkLink[];

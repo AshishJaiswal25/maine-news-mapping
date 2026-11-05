@@ -31,6 +31,7 @@ import type {
   NewsCoverage,
   NewsDeserts,
   NewsMapView,
+  NewsPeriod,
   NewsSummary,
   NewsView,
   SelectedPlace,
@@ -42,7 +43,9 @@ import { MapPanel } from "./map/MapPanel";
 import { hasMapContent } from "./map/applySpec";
 import { type DesertFilter, desertSpec } from "./map/deserts";
 import { NetworkView } from "./network/NetworkView";
+import { DateRange } from "./news/DateRange";
 import { NewsPanel } from "./news/NewsPanel";
+import { ALL_DAYS, hasPeriod } from "./news/period";
 import { type EntryTarget, Landing } from "./landing/Landing";
 
 type Mode = "news" | "ask";
@@ -194,6 +197,12 @@ export default function App() {
   // The desert categories the town map shows; null shows them all.
   const [desertFilter, setDesertFilter] = useState<DesertFilter>(null);
   const [summary, setSummary] = useState<NewsSummary | null>(null);
+  // The days the map and the panel count stories from. The desert map is
+  // always the whole window, since its rule needs every day, so it ignores them.
+  const [period, setPeriod] = useState<NewsPeriod>(ALL_DAYS);
+  const shownPeriod = view === "deserts" ? ALL_DAYS : period;
+  // The panel's counts for those days; null while they are the window's.
+  const [periodSummary, setPeriodSummary] = useState<NewsSummary | null>(null);
   const [newsError, setNewsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedPlace | null>(null);
   const [level, setLevel] = useState<SelectedPlace["level"]>("town");
@@ -218,7 +227,7 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    fetchNewsCoverage(coverageView, includeMentioned)
+    fetchNewsCoverage(coverageView, includeMentioned, period)
       .then((result) => {
         if (!cancelled) {
           setCoverage(result);
@@ -231,7 +240,23 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [coverageView, includeMentioned]);
+  }, [coverageView, includeMentioned, period]);
+
+  useEffect(() => {
+    if (!hasPeriod(shownPeriod)) {
+      setPeriodSummary(null);
+      return;
+    }
+    let cancelled = false;
+    fetchNewsSummary(shownPeriod)
+      .then((result) => !cancelled && setPeriodSummary(result))
+      .catch(
+        (exc) => !cancelled && setNewsError(exc instanceof ApiError ? exc.message : String(exc)),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [shownPeriod]);
 
   // Loaded the first time the desert view opens, then kept: it changes only
   // when the data does, which is once a day.
@@ -323,7 +348,8 @@ export default function App() {
               onView={setView}
               includeMentioned={includeMentioned}
               onIncludeMentioned={setIncludeMentioned}
-              summary={summary}
+              summary={periodSummary ?? summary}
+              period={shownPeriod}
               coverage={coverage}
               deserts={deserts}
               desertFilter={desertFilter}
@@ -359,6 +385,11 @@ export default function App() {
             }}
             onLevelChange={setLevel}
             searchable={mode === "news"}
+            belowSearch={
+              mode === "news" && view !== "deserts" && summary?.window ? (
+                <DateRange bounds={summary.window} value={period} onChange={setPeriod} />
+              ) : null
+            }
             // Ask zooms to the places an answer is about; the News map is the
             // reader's to move.
             focus={mode === "news" ? null : askFocus}
@@ -366,7 +397,15 @@ export default function App() {
         </main>
       </div>
       {/* Mounted on first visit and kept, so its layout and filters survive tab switches. */}
-      {networkOpened && <NetworkView tabs={tabs} visible={workspace === "network"} />}
+      {networkOpened && (
+        <NetworkView
+          tabs={tabs}
+          visible={workspace === "network"}
+          period={period}
+          onPeriod={setPeriod}
+          bounds={summary?.window ?? null}
+        />
+      )}
     </>
   );
 }

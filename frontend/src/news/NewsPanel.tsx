@@ -27,6 +27,7 @@ import type {
   NewsCoverage,
   NewsDeserts,
   NewsMapView,
+  NewsPeriod,
   NewsStories,
   NewsSummary,
   NewsView,
@@ -40,6 +41,7 @@ import {
 } from "../map/deserts";
 import { displayNames } from "../map/names";
 import { donutSlices } from "./donut";
+import { ALL_DAYS, hasPeriod, periodLabel } from "./period";
 
 interface Props {
   view: NewsMapView;
@@ -47,6 +49,8 @@ interface Props {
   includeMentioned: boolean;
   onIncludeMentioned: (value: boolean) => void;
   summary: NewsSummary | null;
+  /** The days the map counts, which the place lists and counts follow. */
+  period: NewsPeriod;
   coverage: NewsCoverage | null;
   deserts: NewsDeserts | null;
   desertFilter: DesertFilter;
@@ -78,6 +82,7 @@ export function NewsPanel({
   includeMentioned,
   onIncludeMentioned,
   summary,
+  period,
   coverage,
   deserts,
   desertFilter,
@@ -107,7 +112,7 @@ export function NewsPanel({
     let cancelled = false;
     setLoading(true);
     setStoriesError(null);
-    fetchNewsStories(selected.geoid, storiesView, includeMentioned)
+    fetchNewsStories(selected.geoid, storiesView, includeMentioned, 200, false, period)
       .then((result) => !cancelled && setStories(result))
       .catch(
         (exc) => !cancelled && setStoriesError(exc instanceof ApiError ? exc.message : String(exc)),
@@ -116,7 +121,7 @@ export function NewsPanel({
     return () => {
       cancelled = true;
     };
-  }, [selected, storiesView, includeMentioned]);
+  }, [selected, storiesView, includeMentioned, period]);
 
   const names = useMemo(
     () => displayNames(municipalities),
@@ -140,6 +145,7 @@ export function NewsPanel({
   const textOk = counts?.text?.ok ?? 0;
   const label = (geoid: string) =>
     level === "county" ? (countyNames[geoid] ?? geoid) : (names[geoid] ?? geoid);
+  const narrowed = hasPeriod(period);
 
   return (
     <aside className="news-panel">
@@ -147,7 +153,9 @@ export function NewsPanel({
         <h1>Maine news, last {summary?.window?.days ?? 7} days</h1>
         <p>
           {summary?.window
-            ? `${formatDate(summary.window.start)} – ${formatDate(summary.window.end)} · Media Cloud`
+            ? narrowed
+              ? `Showing ${periodLabel(period, summary.window)} of ${periodLabel(ALL_DAYS, summary.window)} · Media Cloud`
+              : `${formatDate(summary.window.start)} – ${formatDate(summary.window.end)} · Media Cloud`
             : "Media Cloud · Maine State & Local collection"}
         </p>
       </header>
@@ -244,7 +252,7 @@ export function NewsPanel({
                 <p className="hint">
                   {stories.total === 0
                     ? view === "about"
-                      ? "No story in the indexed outlets was tagged to this place in this window."
+                      ? `No story in the indexed outlets was tagged to this place ${narrowed ? "on these days" : "in this window"}.`
                       : "No indexed outlet is based here."
                     : `${stories.total} ${stories.total === 1 ? "story" : "stories"}`}
                 </p>

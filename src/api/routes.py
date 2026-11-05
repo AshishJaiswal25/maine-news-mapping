@@ -22,6 +22,7 @@ unorganized territory - which is a distinction the interface must render.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -216,28 +217,46 @@ def _news_store() -> Any:
     return NewsStore()
 
 
+def _days(start: date | None, end: date | None) -> tuple[str | None, str | None]:
+    """A date range as the ISO days the store compares, refused if it runs backwards."""
+    if start and end and start > end:
+        raise HTTPException(status_code=422, detail="The start date is after the end date.")
+    return (start.isoformat() if start else None, end.isoformat() if end else None)
+
+
 @router.get("/news/summary")
-async def news_summary() -> dict[str, Any]:
-    """Window, counts, and the review lists (unverified home towns, unresolved names)."""
+async def news_summary(start: date | None = None, end: date | None = None) -> dict[str, Any]:
+    """Window, counts, and the review lists (unverified home towns, unresolved names).
+
+    ``start`` and ``end`` narrow the counts and the breakdown to the stories
+    dated between them, inclusive.
+    """
     from src.news import query
 
-    return query.summary(_news_store())
+    first, last = _days(start, end)
+    return query.summary(_news_store(), first, last)
 
 
 @router.get("/news/coverage")
 async def news_coverage(
     view: Literal["about", "published"] = "about",
     include_mentioned: bool = False,
+    start: date | None = None,
+    end: date | None = None,
 ) -> dict[str, Any]:
     """Story counts per town and per county.
 
     ``about`` counts distinct stories by the places Claude tagged; ``published``
-    counts outlet copies at each outlet's home town.
+    counts outlet copies at each outlet's home town. ``start`` and ``end`` count
+    only the stories dated between them, inclusive.
     """
     from src.news import query
 
+    first, last = _days(start, end)
     try:
-        return query.coverage(_news_store(), view, include_mentioned=include_mentioned)
+        return query.coverage(
+            _news_store(), view, include_mentioned=include_mentioned, start=first, end=last
+        )
     except GeoNotIngestedError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -249,10 +268,14 @@ async def news_stories(
     include_mentioned: bool = False,
     limit: int = Query(default=200, ge=1, le=1000),
     all_scopes: bool = False,
+    start: date | None = None,
+    end: date | None = None,
 ) -> dict[str, Any]:
-    """The stories behind one town's or county's count."""
+    """The stories behind one town's or county's count, dated between ``start``
+    and ``end`` when either is given."""
     from src.news import query
 
+    first, last = _days(start, end)
     return query.stories_for(
         _news_store(),
         geoid,
@@ -260,20 +283,24 @@ async def news_stories(
         include_mentioned=include_mentioned,
         limit=limit,
         all_scopes=all_scopes,
+        start=first,
+        end=last,
     )
 
 
 @router.get("/news/network")
-async def news_network() -> dict[str, Any]:
+async def news_network(start: date | None = None, end: date | None = None) -> dict[str, Any]:
     """Outlets, places and the links between them, for the network view.
 
     Unfiltered: every toggle in the interface filters this one payload, so
-    switching any of them is instant and never refetches.
+    switching any of them is instant and never refetches. The dates are the
+    exception, ``start`` and ``end`` building it from the stories between them.
     """
     from src.news import query
 
+    first, last = _days(start, end)
     try:
-        return query.network(_news_store())
+        return query.network(_news_store(), start=first, end=last)
     except GeoNotIngestedError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

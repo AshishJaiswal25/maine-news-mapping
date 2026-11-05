@@ -4,14 +4,16 @@
  * Three regions: the control panel (toggles and sub-toggles), the stage (the
  * graph, map, flow or topics view, with search, counts and a legend), and a
  * detail drawer for whatever node is selected. The whole graph arrives in one
- * request and every control filters it locally.
+ * request and every control filters it locally. The dates are the one
+ * exception: a range asks for the graph built from its days, since topic and
+ * outlet totals are counted on the server, and each range is kept once loaded.
  *
  * The topics view answers a different question from the graph - not where an
  * outlet's stories are about, but what they are about - as an outlet x topic
  * matrix shaded on the same one-hue ramp the graph uses for coverage.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   ApiError,
@@ -21,8 +23,18 @@ import {
   fetchNewsNetwork,
   fetchNewsStories,
 } from "../api/client";
-import type { County, Municipality, NetworkData, NetworkTopic, NewsStories } from "../api/types";
+import type {
+  County,
+  Municipality,
+  NetworkData,
+  NetworkTopic,
+  NewsPeriod,
+  NewsStories,
+  NewsWindow,
+} from "../api/types";
 import { displayNames } from "../map/names";
+import { DateRange } from "../news/DateRange";
+import { periodLabel } from "../news/period";
 import { matchTowns, townOptions } from "../map/townMatch";
 import { ControlsPanel } from "./ControlsPanel";
 import {
@@ -124,11 +136,21 @@ const LEGEND = [
 interface Props {
   tabs: ReactNode;
   visible: boolean;
+  /** The days to build the graph from, shared with the News map. */
+  period: NewsPeriod;
+  onPeriod: (period: NewsPeriod) => void;
+  /** The window's first and last days, which the date boxes keep to. */
+  bounds: NewsWindow | null;
 }
 
-export function NetworkView({ tabs, visible }: Props) {
+// Graphs kept for ranges already asked for; each is a couple of megabytes.
+const KEPT_RANGES = 6;
+
+export function NetworkView({ tabs, visible, period, onPeriod, bounds }: Props) {
   const [data, setData] = useState<NetworkData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const kept = useRef(new Map<string, NetworkData>());
   const [controls, setControls] = useState<NetworkControls>(loadControls);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -142,11 +164,38 @@ export function NetworkView({ tabs, visible }: Props) {
     counties: County[];
   } | null>(null);
 
+  // The graph for the chosen days. The one on screen stays until the new one
+  // arrives, dimmed, so a range change never flashes an empty stage.
   useEffect(() => {
-    fetchNewsNetwork()
-      .then(setData)
-      .catch((exc) => setError(exc instanceof ApiError ? exc.message : String(exc)));
-  }, []);
+    const key = `${period.start ?? ""}|${period.end ?? ""}`;
+    const known = kept.current.get(key);
+    if (known) {
+      setData(known);
+      setUpdating(false);
+      return;
+    }
+    let cancelled = false;
+    setUpdating(true);
+    fetchNewsNetwork(period)
+      .then((result) => {
+        kept.current.set(key, result);
+        if (kept.current.size > KEPT_RANGES) {
+          kept.current.delete(kept.current.keys().next().value!);
+        }
+        if (!cancelled) {
+          setData(result);
+          setError(null);
+        }
+      })
+      .catch(
+        (exc) => !cancelled && setError(exc instanceof ApiError ? exc.message : String(exc)),
+      )
+      .finally(() => !cancelled && setUpdating(false));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period.start, period.end]);
 
   useEffect(() => saveControls(controls), [controls]);
 
@@ -284,7 +333,9 @@ export function NetworkView({ tabs, visible }: Props) {
       {tabs}
       <h1>Coverage network</h1>
       <p>
-        {data?.window ? `${formatDate(data.window.start)} – ${formatDate(data.window.end)} · ` : ""}
+        {data?.window
+          ? `${data.period ? `Showing ${periodLabel(data.period, data.window)} of ` : ""}${formatDate(data.window.start)} – ${formatDate(data.window.end)} · `
+          : ""}
         {data
           ? `${(data.breakdown?.find((row) => row.id === "on_map")?.stories ?? data.tagged_groups).toLocaleString()} of ${data.total_groups.toLocaleString()} stories are about a Maine place`
           : "Loading…"}
@@ -302,72 +353,75 @@ export function NetworkView({ tabs, visible }: Props) {
         header={header}
       />
 
-      <main className="nw-stage">
+      <main className={`nw-stage${updating ? " is-updating" : ""}`} aria-busy={updating}>
         <div className="nw-toolbar">
-          <div className="nw-search" style={{ visibility: view === "flow" ? "hidden" : undefined }}>
-            <input
-              type="search"
-              placeholder={view === "map" ? "Find a town…" : "Find an outlet or town…"}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label={view === "map" ? "Find a town" : "Find an outlet or town"}
-            />
-            {view === "map" && townMatches.length > 0 && (
-              <ul className="nw-results">
-                {townMatches.map((town) => {
-                  const node = nodeById.get(`p:${town.geoid}`);
-                  const stories = node?.value ?? 0;
-                  return (
-                    <li key={town.geoid}>
+          <div className="nw-search-col">
+            <div className="nw-search" style={{ visibility: view === "flow" ? "hidden" : undefined }}>
+              <input
+                type="search"
+                placeholder={view === "map" ? "Find a town…" : "Find an outlet or town…"}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label={view === "map" ? "Find a town" : "Find an outlet or town"}
+              />
+              {view === "map" && townMatches.length > 0 && (
+                <ul className="nw-results">
+                  {townMatches.map((town) => {
+                    const node = nodeById.get(`p:${town.geoid}`);
+                    const stories = node?.value ?? 0;
+                    return (
+                      <li key={town.geoid}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            // Zoom there; open the drawer only if there is a story to show.
+                            setMapFocus({ geoid: town.geoid, at: Date.now() });
+                            setSelectedId(stories > 0 ? `p:${town.geoid}` : null);
+                            setQuery("");
+                          }}
+                        >
+                          <i
+                            style={{
+                              background: stories > 0 ? rampFor(stories, townBreaks) : MAP_FILLS.none,
+                            }}
+                          />
+                          <span>
+                            {town.name}
+                            {town.county && <small>{town.county}</small>}
+                          </span>
+                          <em>{stories}</em>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {view === "map" && query.trim() !== "" && townMatches.length === 0 && (
+                <ul className="nw-results">
+                  <li className="nw-results-empty">No Maine town matches “{query.trim()}”</li>
+                </ul>
+              )}
+              {view !== "map" && matches.length > 0 && (
+                <ul className="nw-results">
+                  {matches.map((node) => (
+                    <li key={node.id}>
                       <button
                         type="button"
                         onClick={() => {
-                          // Zoom there; open the drawer only if there is a story to show.
-                          setMapFocus({ geoid: town.geoid, at: Date.now() });
-                          setSelectedId(stories > 0 ? `p:${town.geoid}` : null);
+                          setSelectedId(node.id);
                           setQuery("");
                         }}
                       >
-                        <i
-                          style={{
-                            background: stories > 0 ? rampFor(stories, townBreaks) : MAP_FILLS.none,
-                          }}
-                        />
-                        <span>
-                          {town.name}
-                          {town.county && <small>{town.county}</small>}
-                        </span>
-                        <em>{stories}</em>
+                        <i style={{ background: node.colour }} />
+                        <span>{node.name}</span>
+                        <em>{node.value}</em>
                       </button>
                     </li>
-                  );
-                })}
-              </ul>
-            )}
-            {view === "map" && query.trim() !== "" && townMatches.length === 0 && (
-              <ul className="nw-results">
-                <li className="nw-results-empty">No Maine town matches “{query.trim()}”</li>
-              </ul>
-            )}
-            {view !== "map" && matches.length > 0 && (
-              <ul className="nw-results">
-                {matches.map((node) => (
-                  <li key={node.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedId(node.id);
-                        setQuery("");
-                      }}
-                    >
-                      <i style={{ background: node.colour }} />
-                      <span>{node.name}</span>
-                      <em>{node.value}</em>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+                  ))}
+                </ul>
+              )}
+            </div>
+            {bounds && <DateRange compact bounds={bounds} value={period} onChange={onPeriod} />}
           </div>
 
           {data && view === "flow" && (
@@ -557,6 +611,7 @@ export function NetworkView({ tabs, visible }: Props) {
           node={selected}
           related={neighbours(graph, selected.id)}
           includeMentioned={controls.links.mentions}
+          period={period}
           inView={graph.groupsOf.get(selected.id)}
           storyIndex={storyIndex}
           topics={topicCounts(graph, selected.id)}
@@ -574,6 +629,7 @@ function DetailDrawer({
   node,
   related,
   includeMentioned,
+  period,
   inView,
   storyIndex,
   topics,
@@ -585,6 +641,8 @@ function DetailDrawer({
   node: GraphNode;
   related: { node: GraphNode; value: number }[];
   includeMentioned: boolean;
+  /** The graph's days, so the list is fetched for them alone. */
+  period: NewsPeriod;
   /** The stories behind this node's count, as indexes into story_ids. */
   inView: Set<number> | undefined;
   storyIndex: Map<string, number>;
@@ -604,13 +662,13 @@ function DetailDrawer({
     let cancelled = false;
     // Every story about the place, in every scope, so the filter below sees
     // all the stories the count may include and never works on a page.
-    fetchNewsStories(placeGeoid, "about", includeMentioned, 1000, true)
+    fetchNewsStories(placeGeoid, "about", includeMentioned, 1000, true, period)
       .then((result) => !cancelled && setStories(result))
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [placeGeoid, includeMentioned]);
+  }, [placeGeoid, includeMentioned, period]);
 
   const outlet = node.outlet;
   const topicName = (id: string | null) => (id ? (topicsById.get(id)?.short ?? id) : null);

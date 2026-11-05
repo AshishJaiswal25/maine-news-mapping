@@ -149,6 +149,20 @@ class TestGeography:
         assert len(body["municipalities"]) == body["manifest"]["municipality_count"]
         assert all(len(row["geoid"]) == 10 for row in body["municipalities"])
 
+    @pytest.mark.parametrize(
+        "route", ["/news/summary", "/news/coverage", "/news/stories", "/news/network"]
+    )
+    def test_a_date_range_that_runs_backwards_is_refused(
+        self, client: TestClient, route: str
+    ) -> None:
+        params = {"start": "2026-10-12", "end": "2026-10-05", "geoid": "2301904000"}
+        response = client.get(route, params=params)
+        assert response.status_code == 422
+        assert response.json()["detail"] == "The start date is after the end date."
+
+    def test_a_date_that_is_not_a_date_is_refused(self, client: TestClient) -> None:
+        assert client.get("/news/summary", params={"start": "10/05/2026"}).status_code == 422
+
 
 class TestCORS:
     def test_dev_server_origin_is_allowed(self, client: TestClient) -> None:

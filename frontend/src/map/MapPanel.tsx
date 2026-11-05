@@ -11,7 +11,7 @@
  * territory, which are both things the interface has to render.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 // Aliased: the SDK's default export would otherwise shadow the built-in Map,
 // which is used below to index municipalities by GEOID.
 import ArcGISMap from "@arcgis/core/Map";
@@ -135,6 +135,8 @@ interface Props {
   onLevelChange?: (level: SelectedPlace["level"]) => void;
   /** Shows the town search box, which zooms to a town and selects it. */
   searchable?: boolean;
+  /** Drawn under the town search, in the same column: the News map's dates. */
+  belowSearch?: ReactNode;
   /**
    * GEOIDs an Ask answer, or one of its place chips, is about: the map flies
    * to them and outlines them. No GEOIDs is a statewide answer, which puts
@@ -152,6 +154,7 @@ export function MapPanel({
   onSelect,
   onLevelChange,
   searchable = false,
+  belowSearch = null,
   focus = null,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -582,12 +585,13 @@ export function MapPanel({
     <div className="map-panel">
       <div ref={containerRef} className="map-view" />
 
-      {searchable && searchOptions.length > 0 && (
-        <TownSearch
-          options={searchOptions}
-          onPick={findTown}
-          onClear={clearOutline}
-        />
+      {searchable && (searchOptions.length > 0 || belowSearch) && (
+        <div className="map-search-stack">
+          {searchOptions.length > 0 && (
+            <TownSearch options={searchOptions} onPick={findTown} onClear={clearOutline} />
+          )}
+          {belowSearch}
+        </div>
       )}
 
       {hover && (

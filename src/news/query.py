@@ -67,6 +67,24 @@ def stories_in_view(store: NewsStore, *, include_mentioned: bool = False) -> set
     }
 
 
+def stories_between(
+    store: NewsStore, start: str | None = None, end: str | None = None
+) -> set[str] | None:
+    """Stories dated between two days, inclusive, or None when neither is set.
+
+    A story's day is the date its listing shows, its canonical copy's, so a
+    story listed under a range is always dated inside it. Either bound may be
+    left out: from a day on, or up to one.
+    """
+    if start is None and end is None:
+        return None
+    return {
+        group_id
+        for group_id, day in store.group_days().items()
+        if (start is None or day >= start) and (end is None or day <= end)
+    }
+
+
 # What the window's stories are about, in the order the interface lists them.
 # Every distinct story falls in exactly one, so they add up to the total.
 BREAKDOWN = (
@@ -79,9 +97,12 @@ BREAKDOWN = (
 )
 
 
-def story_breakdown(store: NewsStore) -> list[dict[str, Any]]:
+def story_breakdown(
+    store: NewsStore, start: str | None = None, end: str | None = None
+) -> list[dict[str, Any]]:
     """Every distinct story in exactly one of BREAKDOWN's groups, by the same
     definitions every count uses: only ``on_map`` stories are counted on maps."""
+    period = stories_between(store, start, end)
     runs = store.geotag_runs()
     primary: set[str] = set()
     mentioned: set[str] = set()
@@ -90,6 +111,8 @@ def story_breakdown(store: NewsStore) -> list[dict[str, Any]]:
     counts: dict[str, int] = defaultdict(int)
     for group in store.groups():
         group_id = group["group_id"]
+        if period is not None and group_id not in period:
+            continue
         run = runs.get(group_id)
         if run is None or run["status"] != "ok":
             counts["untagged"] += 1
@@ -164,8 +187,11 @@ def coverage(
     include_mentioned: bool = False,
     municipalities: list[Municipality] | None = None,
     topic: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
 ) -> dict[str, Any]:
-    """Per-town and per-county counts; ``topic`` keeps stories with that main topic."""
+    """Per-town and per-county counts; ``topic`` keeps stories with that main topic,
+    ``start`` and ``end`` the stories dated between them."""
     municipalities = municipalities or GeoStore().read_municipalities()
     gazetteer = Gazetteer(municipalities)
     towns: dict[str, set[str] | int] = {}
@@ -175,6 +201,9 @@ def coverage(
         keep_group = {
             group_id for group_id, entry in store.story_topics().items() if entry["main"] == topic
         }
+    period = stories_between(store, start, end)
+    if period is not None:
+        keep_group = period if keep_group is None else keep_group & period
 
     maine = maine_story_ids(store)
     if view == "about":
@@ -218,6 +247,7 @@ def coverage(
         "include_mentioned": include_mentioned,
         "topic": topic,
         "window": store.get_meta("window"),
+        "period": _period(start, end),
         "town_values": towns,
         "county_values": counties,
         "breaks": breaks_for([v for v in towns.values() if v > 0]),
@@ -255,13 +285,17 @@ def stories_for(
     limit: int = 200,
     gazetteer: Gazetteer | None = None,
     all_scopes: bool = False,
+    start: str | None = None,
+    end: str | None = None,
 ) -> dict[str, Any]:
     """The stories behind one place's count, newest first.
 
     Stories about Maine only, as every count is, unless ``all_scopes``: the
     Network tab can switch national stories on, and then filters this list to
-    exactly the stories behind its own count.
+    exactly the stories behind its own count. ``start`` and ``end`` keep the
+    stories dated between them, as the map's counts do.
     """
+    period = stories_between(store, start, end)
     groups = {group["group_id"]: group for group in store.groups()}
     runs = store.geotag_runs()
     topics = store.story_topics()
@@ -275,6 +309,8 @@ def stories_for(
             if tag["role"] != "primary" and not include_mentioned:
                 continue
             if tag["group_id"] not in maine and not all_scopes:
+                continue
+            if period is not None and tag["group_id"] not in period:
                 continue
             hit = tag["geoid"] == geoid or (
                 is_county and len(tag["geoid"]) == 10 and _county_of(tag["geoid"]) == geoid
@@ -292,6 +328,8 @@ def stories_for(
     else:
         order = first_publishers(store)
         for group_id in stories_in_view(store, include_mentioned=include_mentioned):
+            if period is not None and group_id not in period:
+                continue
             group = groups.get(group_id)
             first = order.get(group_id)
             if group is None or not first:
@@ -334,9 +372,21 @@ def _story_payload(
     }
 
 
-def summary(store: NewsStore) -> dict[str, Any]:
-    """Pipeline state for the interface's banner and for ``news status``."""
-    counts = store.counts()
+def _period(start: str | None, end: str | None) -> dict[str, str | None] | None:
+    return None if start is None and end is None else {"start": start, "end": end}
+
+
+def summary(store: NewsStore, start: str | None = None, end: str | None = None) -> dict[str, Any]:
+    """Pipeline state for the interface's banner and for ``news status``.
+
+    With ``start`` or ``end``, the counts and the breakdown cover only the
+    stories dated between them; the review lists stay the window's.
+    """
+    counts = (
+        store.counts()
+        if start is None and end is None
+        else store.counts_between(start or "0000-00-00", end or "9999-12-31")
+    )
     domains: dict[str, int] = defaultdict(int)
     for story in store.stories():
         domains[story["domain"]] += 1
@@ -351,6 +401,7 @@ def summary(store: NewsStore) -> dict[str, Any]:
 
     return {
         "window": store.get_meta("window"),
+        "period": _period(start, end),
         "ingested_at": store.get_meta("ingested_at"),
         "counts": counts,
         "outlets": dict(sorted(domains.items(), key=lambda item: -item[1])),
@@ -358,7 +409,7 @@ def summary(store: NewsStore) -> dict[str, Any]:
         "unverified_home_towns": unverified,
         "top_unresolved_places": sorted(unresolved.items(), key=lambda item: -item[1])[:25],
         "topics": [{"id": t.id, "label": t.label, "short": t.short} for t in TOPICS],
-        "breakdown": story_breakdown(store),
+        "breakdown": story_breakdown(store, start, end),
         "caveat": CAVEAT,
     }
 
@@ -368,8 +419,10 @@ def network(
     *,
     municipalities: list[Municipality] | None = None,
     county_names: dict[str, str] | None = None,
+    start: str | None = None,
+    end: str | None = None,
 ) -> dict[str, Any]:
-    """The outlet-to-place coverage graph, unfiltered.
+    """The outlet-to-place coverage graph, unfiltered but for ``start`` and ``end``.
 
     A link joins an outlet to a place it published stories about, broken down
     by tag role, story scope and main topic so the interface can filter on all
@@ -391,7 +444,12 @@ def network(
     Every town is returned, including those no story was tagged to. The
     interface decides whether to draw them; leaving them out here would make a
     news desert indistinguishable from a town that was never in the data.
+
+    ``start`` and ``end`` build the whole graph from the stories dated between
+    them, every count with it, as if the window were those days. An outlet
+    that published nothing on them is left out, as it would be from a window.
     """
+    period = stories_between(store, start, end)
     if municipalities is None:
         municipalities = GeoStore().read_municipalities()
     if county_names is None:
@@ -402,10 +460,16 @@ def network(
     members_by_group: dict[str, set[str]] = defaultdict(set)
     copies: dict[str, int] = defaultdict(int)
     for group in store.groups():
+        if period is not None and group["group_id"] not in period:
+            continue
         for member in group["members"]:
             members_by_group[group["group_id"]].add(member["domain"])
             copies[member["domain"]] += 1
-    runs = store.geotag_runs()
+    runs = {
+        group_id: run
+        for group_id, run in store.geotag_runs().items()
+        if period is None or group_id in period
+    }
     scopes = {gid: run["scope"] for gid, run in runs.items()}
     main_topic = {gid: entry["main"] for gid, entry in store.story_topics().items()}
 
@@ -421,6 +485,8 @@ def network(
     place_groups: dict[str, set[str]] = defaultdict(set)
     outlet_groups: dict[str, set[str]] = defaultdict(set)
     for tag in store.geotags():
+        if period is not None and tag["group_id"] not in period:
+            continue
         scope = scopes.get(tag["group_id"]) or "unknown"
         topic = topic_of(tag["group_id"])
         place_groups[tag["geoid"]].add(tag["group_id"])
@@ -529,6 +595,7 @@ def network(
 
     return {
         "window": store.get_meta("window"),
+        "period": _period(start, end),
         "outlets": outlets,
         "places": places,
         "links": links,
@@ -556,8 +623,8 @@ def network(
             {"source": f"o:{domain}", "topic": topic, "scope": scope, "stories": len(groups)}
             for (domain, topic, scope), groups in sorted(outlet_topic_groups.items())
         ],
-        "breakdown": story_breakdown(store),
+        "breakdown": story_breakdown(store, start, end),
         "tagged_groups": sum(1 for run in runs.values() if run["status"] == "ok"),
-        "total_groups": store.counts()["groups"],
+        "total_groups": store.counts()["groups"] if period is None else len(period),
         "caveat": CAVEAT,
     }
