@@ -17,7 +17,7 @@
  * SDK autocasts these plain objects when they are assigned to layer.renderer.
  */
 
-import type { MapSpec, SurveyNote } from "../api/types";
+import type { MapLevel, MapSpec, SurveyNote } from "../api/types";
 
 export type Coverage = "covered" | "none_found" | "not_surveyed";
 
@@ -178,15 +178,26 @@ export interface LegendEntry {
  * Built here rather than written as copy in the component, so a change to the
  * colouring cannot leave the legend describing the previous behaviour.
  */
-export function legendFor(spec: MapSpec, level: "town" | "county" = "town"): LegendEntry[] {
+export function legendFor(spec: MapSpec, level: MapLevel = "town"): LegendEntry[] {
   // A map that brings its own legend (the desert categories) uses it as given.
-  const ready = level === "county" ? spec.legend?.county_entries : spec.legend?.entries;
+  const ready =
+    level === "town"
+      ? spec.legend?.entries
+      : level === "county"
+        ? spec.legend?.county_entries
+        : (spec.legend?.district_entries ?? spec.legend?.county_entries);
   if (ready) return ready;
 
-  const breaks =
-    (level === "county" && spec.layer?.county_values ? spec.renderer?.county_breaks : undefined) ??
-    spec.renderer?.breaks ??
-    [];
+  // The unit's own breaks when it brought its own values, as the renderer does.
+  const unitBreaks =
+    level === "county"
+      ? spec.layer?.county_values
+        ? spec.renderer?.county_breaks
+        : undefined
+      : level !== "town" && spec.layer?.district_values?.[level]
+        ? spec.renderer?.district_breaks?.[level]
+        : undefined;
+  const breaks = unitBreaks ?? spec.renderer?.breaks ?? [];
   const zeroLabel = spec.legend?.zero_label ?? "no coverage found";
   const zeroSwatch = spec.renderer?.zero_style === "quiet" ? COLOURS.quietZero : COLOURS.noneFound;
   const complete = spec.legend?.complete ?? false;

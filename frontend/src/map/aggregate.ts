@@ -13,7 +13,7 @@
  * against someone else's numbers - and the one where overstating costs most.
  */
 
-import type { Municipality, SurveyNote } from "../api/types";
+import type { District, Municipality, SurveyNote } from "../api/types";
 
 export function countyGeoidOf(municipalityGeoid: string): string {
   return municipalityGeoid.slice(0, 5);
@@ -74,5 +74,35 @@ export function rollUpToCounties(
     }
   }
 
+  return rollup;
+}
+
+/**
+ * Sum town values into legislative districts.
+ *
+ * Used only when an answer carries town values alone; the News map's own
+ * district counts come from the server, which counts a story once per
+ * district. A town split between districts is counted whole in each of them,
+ * because a value about Portland cannot be divided between its wards. As with
+ * counties, a district with some towns missing is marked partial.
+ */
+export function rollUpToDistricts(
+  values: Record<string, number>,
+  districts: District[],
+  note: SurveyNote,
+): CountyRollup {
+  const rollup: CountyRollup = { values: {}, partial: new Set(), contributing: {}, total: {} };
+  const usable = note.completeness === "none" ? {} : values;
+  for (const district of districts) {
+    rollup.total[district.id] = district.towns.length;
+    for (const town of district.towns) {
+      const value = usable[town.geoid];
+      if (value === undefined) continue;
+      rollup.values[district.id] = (rollup.values[district.id] ?? 0) + value;
+      rollup.contributing[district.id] = (rollup.contributing[district.id] ?? 0) + 1;
+    }
+    const contributing = rollup.contributing[district.id] ?? 0;
+    if (contributing > 0 && contributing < district.towns.length) rollup.partial.add(district.id);
+  }
   return rollup;
 }

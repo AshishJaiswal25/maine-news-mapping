@@ -22,6 +22,8 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, fetchNewsStories } from "../api/client";
 import type {
   DesertCategoryId,
+  District,
+  DistrictsResponse,
   Municipality,
   StoryBreakdownRow,
   NewsCoverage,
@@ -39,7 +41,7 @@ import {
   desertShown,
   toggleDesertCategory,
 } from "../map/deserts";
-import { displayNames } from "../map/names";
+import { displayNames, districtTowns } from "../map/names";
 import { donutSlices } from "./donut";
 import { ALL_DAYS, hasPeriod, periodLabel } from "./period";
 
@@ -62,6 +64,7 @@ interface Props {
   level: SelectedPlace["level"];
   municipalities: Municipality[];
   countyNames: Record<string, string>;
+  districts: DistrictsResponse | null;
 }
 
 const BASIS_LABEL: Record<string, string> = {
@@ -94,6 +97,7 @@ export function NewsPanel({
   level,
   municipalities,
   countyNames,
+  districts,
 }: Props) {
   const [stories, setStories] = useState<NewsStories | null>(null);
   const [storiesError, setStoriesError] = useState<string | null>(null);
@@ -128,7 +132,21 @@ export function NewsPanel({
     [municipalities],
   );
 
-  const values = level === "county" ? coverage?.county_values : coverage?.town_values;
+  const districtById = useMemo(
+    () =>
+      new Map<string, District>(
+        districts
+          ? [...districts.chambers.house, ...districts.chambers.senate].map((d) => [d.id, d])
+          : [],
+      ),
+    [districts],
+  );
+  const values =
+    level === "town"
+      ? coverage?.town_values
+      : level === "county"
+        ? coverage?.county_values
+        : coverage?.district_values?.[level];
   const top = useMemo(
     () =>
       Object.entries(values ?? {})
@@ -144,7 +162,12 @@ export function NewsPanel({
   const onMap = breakdown.find((row) => row.id === "on_map")?.stories;
   const textOk = counts?.text?.ok ?? 0;
   const label = (geoid: string) =>
-    level === "county" ? (countyNames[geoid] ?? geoid) : (names[geoid] ?? geoid);
+    level === "town"
+      ? (names[geoid] ?? geoid)
+      : level === "county"
+        ? (countyNames[geoid] ?? geoid)
+        : (districtById.get(geoid)?.name ?? geoid);
+  const selectedDistrict = selected ? districtById.get(selected.geoid) : undefined;
   const narrowed = hasPeriod(period);
 
   return (
@@ -242,6 +265,9 @@ export function NewsPanel({
                 Clear
               </button>
             </div>
+            {selectedDistrict && (
+              <p className="hint">{districtTowns(selectedDistrict, names, 12)}</p>
+            )}
             {view === "deserts" && deserts && (
               <DesertDetail deserts={deserts} geoid={selected.geoid} level={level} />
             )}
@@ -310,7 +336,13 @@ export function NewsPanel({
                       type="button"
                       onClick={() => onSelect({ geoid, name: label(geoid), level })}
                     >
-                      <span>{label(geoid)}</span>
+                      <span>
+                        {label(geoid)}
+                        {/* "House District 21" says nothing on its own; its towns say where. */}
+                        {districtById.has(geoid) && (
+                          <small>{districtTowns(districtById.get(geoid)!, names, 2)}</small>
+                        )}
+                      </span>
                       <em>{value}</em>
                     </button>
                   </li>
@@ -319,7 +351,8 @@ export function NewsPanel({
             )}
             {zeroCount > 0 && (
               <p className="hint">
-                {zeroCount} {level === "county" ? "counties" : "places"}{" "}
+                {zeroCount}{" "}
+                {level === "town" ? "places" : level === "county" ? "counties" : "districts"}{" "}
                 {view === "about" ? "had no tagged story" : "have no indexed outlet"}. Click any
                 place on the map to see its stories.
               </p>
@@ -397,9 +430,9 @@ function DesertSummary({
   );
   const folded = deserts.categories.length - listed.length;
   const minimum = rule.covered_minimum;
-  // Counties are shaded by their share of residents in deserts, which no one
-  // category decides, so the switches work on the town map only.
-  const countyLevel = level === "county";
+  // Counties and districts are shaded by their share of residents in deserts,
+  // which no one category decides, so the switches work on the town map only.
+  const countyLevel = level !== "town";
   return (
     <section className="news-section desert-summary">
       {headline.desert_population !== null && (
@@ -505,6 +538,16 @@ function DesertDetail({
   geoid: string;
   level: SelectedPlace["level"];
 }) {
+  if (level === "house" || level === "senate") {
+    const share = deserts.district_values?.[level]?.[geoid];
+    return (
+      <p className="desert-detail">
+        {share === undefined
+          ? "Can't tell: none of this district's towns can be judged from Media Cloud's index."
+          : `${share}% of this district's residents live in a civic or news desert.`}
+      </p>
+    );
+  }
   if (level === "county") {
     const share = deserts.county_values[geoid];
     return (

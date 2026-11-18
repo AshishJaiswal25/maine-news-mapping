@@ -15,8 +15,15 @@
  * imports nothing from ArcGIS and is testable in a plain Node process.
  */
 
-import type { DesertCategoryId, MapSpec, Municipality, SurveyNote } from "../api/types";
-import { rollUpToCounties } from "./aggregate";
+import type {
+  Chamber,
+  DesertCategoryId,
+  District,
+  MapSpec,
+  Municipality,
+  SurveyNote,
+} from "../api/types";
+import { rollUpToCounties, rollUpToDistricts } from "./aggregate";
 import { type DESERT_HIDDEN, desertCountySymbolFor, desertSymbolFor } from "./deserts";
 import {
   type Symbol,
@@ -129,19 +136,61 @@ export function countyRendererFor(
     ? { values: direct, partial: new Set<string>() }
     : rollUpToCounties(spec.layer?.values ?? {}, municipalities, note);
   const breaks = (direct ? spec.renderer?.county_breaks : undefined) ?? spec.renderer?.breaks ?? [];
+  return areaRenderer(spec, rollup.values, rollup.partial, breaks);
+}
 
-  const uniqueValueInfos: UniqueValueInfo[] = Object.entries(rollup.values).map(
-    ([county, value]) => ({
-      value: county,
-      symbol: countySymbolFor(
-        value > 0 ? "covered" : "none_found",
-        value,
-        breaks,
-        rollup.partial.has(county),
-        spec.renderer?.zero_style === "quiet",
-      ),
-    }),
-  );
+/**
+ * Build the renderer for one chamber's districts.
+ *
+ * The same rules as counties: the desert map shades a share of residents,
+ * the server's own district counts are trusted over a sum of towns, and a
+ * district nobody surveyed falls through to "not surveyed".
+ */
+export function districtRendererFor(
+  spec: MapSpec,
+  chamber: Chamber,
+  districts: District[],
+  note: SurveyNote,
+): UniqueValueRendererSpec {
+  const direct = spec.layer?.district_values?.[chamber];
+  if (spec.renderer?.ramp === "desert") {
+    const breaks = spec.renderer.county_breaks ?? [];
+    return {
+      type: "unique-value",
+      field: "geoid",
+      defaultSymbol: countySymbolFor("not_surveyed", 0, breaks, false),
+      uniqueValueInfos: Object.entries(direct ?? {}).map(([district, share]) => ({
+        value: district,
+        symbol: desertCountySymbolFor(share, breaks),
+      })),
+    };
+  }
+
+  const rollup = direct
+    ? { values: direct, partial: new Set<string>() }
+    : rollUpToDistricts(spec.layer?.values ?? {}, districts, note);
+  const breaks =
+    (direct ? spec.renderer?.district_breaks?.[chamber] : undefined) ?? spec.renderer?.breaks ?? [];
+  return areaRenderer(spec, rollup.values, rollup.partial, breaks);
+}
+
+/** A county or district renderer from values already summed to that unit. */
+function areaRenderer(
+  spec: MapSpec,
+  values: Record<string, number>,
+  partial: Set<string>,
+  breaks: number[],
+): UniqueValueRendererSpec {
+  const uniqueValueInfos: UniqueValueInfo[] = Object.entries(values).map(([area, value]) => ({
+    value: area,
+    symbol: countySymbolFor(
+      value > 0 ? "covered" : "none_found",
+      value,
+      breaks,
+      partial.has(area),
+      spec.renderer?.zero_style === "quiet",
+    ),
+  }));
 
   return {
     type: "unique-value",

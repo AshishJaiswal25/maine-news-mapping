@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.geo import Gazetteer, GeoStore
+from src.geo import districts as legislative
 from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES
 from src.geo.schemas import Municipality
 from src.news.outlets import OUTLETS, normalize_domain
@@ -167,10 +168,13 @@ def deserts(
     *,
     municipalities: list[Municipality] | None = None,
     population: dict[str, Any] | None = None,
+    districts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Every place's category, with counts, population and the county shares."""
+    """Every place's category, with counts, population and the county and district shares."""
     geo = GeoStore()
     municipalities = municipalities or geo.read_municipalities()
+    if districts is None:
+        districts = geo.read_districts()
     if population is None:
         population = geo.read_population()
     people: dict[str, int] = (population or {}).get("population", {})
@@ -231,6 +235,26 @@ def deserts(
         if total and fips not in blind
     }
 
+    # The same share per legislative district. A split town's residents are
+    # divided by the 2020 blocks in each part, and a district whose towns the
+    # index cannot see at all is left out, as a blind county is.
+    district_values: dict[str, dict[str, float]] = {}
+    for chamber in legislative.CHAMBERS:
+        shares: dict[str, float] = {}
+        for row in (districts or {}).get("chambers", {}).get(chamber, []):
+            seen = desert = 0.0
+            for town in row["towns"]:
+                found = places.get(town["geoid"])
+                if found is None or found["category"] in ("no_government", "tribal", "cant_tell"):
+                    continue
+                weight = (found["population"] or 0) * town["share"] if people else town["share"]
+                seen += weight
+                if found["category"] in DESERTS:
+                    desert += weight
+            if seen:
+                shares[row["id"]] = round(100 * desert / seen, 1)
+        district_values[chamber] = shares
+
     def residents(*ids: str) -> int | None:
         if not people:
             return None
@@ -264,6 +288,7 @@ def deserts(
         "places": places,
         "county_values": county_values,
         "county_breaks": COUNTY_BREAKS,
+        "district_values": district_values,
         "blind_counties": sorted(f"{MAINE_STATE_FIPS}{fips}" for fips in blind),
         "headline": {
             "desert_population": desert_people,

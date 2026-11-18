@@ -15,7 +15,7 @@
  * Kept free of ArcGIS imports, like stateColouring, so it is testable in Node.
  */
 
-import type { DesertCategoryId, MapSpec, NewsDeserts } from "../api/types";
+import type { Chamber, DesertCategoryId, District, MapSpec, NewsDeserts } from "../api/types";
 import { COLOURS, type LegendEntry, type Symbol } from "./stateColouring";
 
 export const DESERT_COLOURS: Record<DesertCategoryId, string> = {
@@ -117,15 +117,33 @@ export function desertLegend(deserts: NewsDeserts, filter: DesertFilter = null):
 
 /** County legend: the share ramp, plus the counties the index cannot see. */
 export function desertCountyLegend(deserts: NewsDeserts): LegendEntry[] {
-  const entries: LegendEntry[] = deserts.county_breaks.map((upper, index) => ({
-    label:
-      index === 0
-        ? `up to ${upper}% of residents in deserts`
-        : `${deserts.county_breaks[index - 1]}–${upper}%`,
-    swatch: desertRampColourFor(upper, deserts.county_breaks),
+  return shareLegend(deserts.county_breaks, deserts.blind_counties.length > 0);
+}
+
+/**
+ * District legend: the same ramp, and the hatch when a district holds no town
+ * the index can see. A district is not blind as a county is, all or nothing,
+ * so the hatch is there only when one of this chamber's districts is unshaded.
+ */
+export function desertDistrictLegend(
+  deserts: NewsDeserts,
+  chamber: Chamber,
+  districts: District[],
+): LegendEntry[] {
+  const shaded = deserts.district_values?.[chamber] ?? {};
+  return shareLegend(
+    deserts.county_breaks,
+    districts.some((district) => shaded[district.id] === undefined),
+  );
+}
+
+function shareLegend(breaks: number[], someUnseen: boolean): LegendEntry[] {
+  const entries: LegendEntry[] = breaks.map((upper, index) => ({
+    label: index === 0 ? `up to ${upper}% of residents in deserts` : `${breaks[index - 1]}–${upper}%`,
+    swatch: desertRampColourFor(upper, breaks),
     hatched: false,
   }));
-  if (deserts.blind_counties.length > 0) {
+  if (someUnseen) {
     entries.push({
       label: "can't tell (no local outlet indexed)",
       swatch: COLOURS.notSurveyed,
@@ -140,7 +158,11 @@ export function desertCountyLegend(deserts: NewsDeserts): LegendEntry[] {
  * filter fades the towns in the categories it leaves out; counties keep their
  * share of residents in deserts, which no one category decides.
  */
-export function desertSpec(deserts: NewsDeserts, filter: DesertFilter = null): MapSpec {
+export function desertSpec(
+  deserts: NewsDeserts,
+  filter: DesertFilter = null,
+  district?: { chamber: Chamber; districts: District[] },
+): MapSpec {
   const categories = Object.fromEntries(
     Object.entries(deserts.places).map(([geoid, place]) => [
       geoid,
@@ -166,6 +188,7 @@ export function desertSpec(deserts: NewsDeserts, filter: DesertFilter = null): M
       join_key: "geoid",
       values,
       county_values: deserts.county_values,
+      district_values: deserts.district_values ?? null,
       categories,
       geojson: null,
     },
@@ -183,6 +206,9 @@ export function desertSpec(deserts: NewsDeserts, filter: DesertFilter = null): M
       complete: true,
       entries: desertLegend(deserts, filter),
       county_entries: desertCountyLegend(deserts),
+      district_entries: district
+        ? desertDistrictLegend(deserts, district.chamber, district.districts)
+        : undefined,
     },
     popup: { title_field: null, fields: [] },
     label_field: null,

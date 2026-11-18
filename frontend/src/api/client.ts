@@ -4,6 +4,7 @@ import type {
   Answer,
   AskRequest,
   County,
+  DistrictsResponse,
   MapLevel,
   MunicipalitiesResponse,
   NetworkData,
@@ -61,7 +62,11 @@ export async function fetchCounties(): Promise<{ counties: County[] }> {
 
 /** The boundary URL for a level, handed to the map SDK rather than parsed here. */
 export function boundariesUrl(level: MapLevel = "town"): string {
-  return level === "county" ? `${BASE}/boundaries/county` : `${BASE}/boundaries`;
+  return level === "town" ? `${BASE}/boundaries` : `${BASE}/boundaries/${level}`;
+}
+
+export async function fetchDistricts(): Promise<DistrictsResponse> {
+  return (await unwrap(await fetch(`${BASE}/districts`))) as DistrictsResponse;
 }
 
 /** A period's bounds as query parameters; an open bound is left out. */

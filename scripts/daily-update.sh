@@ -2,8 +2,8 @@
 # The daily news update, for a scheduler to run.
 #
 # Adds the newest complete days to the rolling window, has Claude tag only the
-# new stories, and publishes the text-free deploy snapshot to main so Render
-# redeploys. Tagging stops before the monthly cap
+# new stories, updates the private article archive (scripts/archive-articles.sh),
+# and publishes the text-free deploy snapshot to main so Render redeploys. Tagging stops before the monthly cap
 # (MNEM_NEWS_GEOTAG_COST_CEILING_USD).
 #
 # The snapshot is committed from a separate worktree of origin/main
@@ -43,6 +43,10 @@ if grep -q '^Stopping:' "$out"; then
   notify "Tagging paused at the monthly cap; new stories wait untagged."
 fi
 rm -f "$out"
+
+# The private article archive. A failure there is reported but never holds
+# up the map.
+sh scripts/archive-articles.sh || notify "The article archive did not update. See logs/daily-update.log."
 
 PUB=.publish
 git fetch -q origin main

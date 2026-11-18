@@ -19,12 +19,14 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ApiError,
   fetchCounties,
+  fetchDistricts,
   fetchMunicipalities,
   fetchNewsCoverage,
   fetchNewsDeserts,
   fetchNewsSummary,
 } from "./api/client";
 import type {
+  DistrictsResponse,
   FocusPlace,
   MapSpec,
   Municipality,
@@ -74,6 +76,7 @@ function newsSpec(coverage: NewsCoverage): MapSpec {
       join_key: "geoid",
       values: coverage.town_values,
       county_values: coverage.county_values,
+      district_values: coverage.district_values ?? null,
       geojson: null,
     },
     renderer: {
@@ -81,6 +84,7 @@ function newsSpec(coverage: NewsCoverage): MapSpec {
       field: null,
       breaks: coverage.breaks,
       county_breaks: coverage.county_breaks,
+      district_breaks: coverage.district_breaks,
       // Most towns have no story in a given week; that is ordinary, not alarming.
       zero_style: "quiet",
       ramp: "sequential",
@@ -208,6 +212,7 @@ export default function App() {
   const [level, setLevel] = useState<SelectedPlace["level"]>("town");
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [countyNames, setCountyNames] = useState<Record<string, string>>({});
+  const [districts, setDistricts] = useState<DistrictsResponse | null>(null);
 
   useEffect(() => {
     fetchNewsSummary()
@@ -222,6 +227,9 @@ export default function App() {
     // even when the map is slow to draw or cannot (no WebGL).
     fetchMunicipalities()
       .then((response) => setMunicipalities(response.municipalities))
+      .catch(() => undefined);
+    fetchDistricts()
+      .then(setDistricts)
       .catch(() => undefined);
   }, []);
 
@@ -290,12 +298,16 @@ export default function App() {
 
   const news = useMemo(() => {
     if (view === "deserts") {
+      // The district legend says whether any of this chamber's districts is unshaded.
+      const chamber = level === "house" || level === "senate" ? level : null;
+      const district =
+        chamber && districts ? { chamber, districts: districts.chambers[chamber] } : undefined;
       return deserts
-        ? { spec: desertSpec(deserts, desertFilter), note: newsNote(deserts.caveat) }
+        ? { spec: desertSpec(deserts, desertFilter, district), note: newsNote(deserts.caveat) }
         : null;
     }
     return coverage ? { spec: newsSpec(coverage), note: newsNote(coverage.caveat) } : null;
-  }, [view, coverage, deserts, desertFilter]);
+  }, [view, coverage, deserts, desertFilter, level, districts]);
 
   // An answer that drew nothing leaves the week's news map in place, rather than
   // a blank state map that would read as "nothing here was ever looked at".
@@ -361,6 +373,7 @@ export default function App() {
               level={level}
               municipalities={municipalities}
               countyNames={countyNames}
+              districts={districts}
             />
           ) : (
             <ChatPanel

@@ -31,6 +31,7 @@ from functools import lru_cache
 from typing import Any, Literal
 
 from src.geo import Gazetteer, GeoStore
+from src.geo import districts as legislative
 from src.geo.gazetteer import display_names
 from src.geo.schemas import Municipality
 from src.news.outlets import outlet_for
@@ -189,13 +190,23 @@ def coverage(
     topic: str | None = None,
     start: str | None = None,
     end: str | None = None,
+    districts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Per-town and per-county counts; ``topic`` keeps stories with that main topic,
-    ``start`` and ``end`` the stories dated between them."""
+    """Per-town, per-county and per-district counts; ``topic`` keeps stories with
+    that main topic, ``start`` and ``end`` the stories dated between them.
+
+    A story about a town counts once in every district holding any of its
+    residents, so a story about Portland is in each of its House districts. A
+    story tagged only with a county cannot be placed in a district.
+    """
     municipalities = municipalities or GeoStore().read_municipalities()
+    if districts is None:
+        districts = GeoStore().read_districts()
+    in_districts = legislative.districts_by_town(districts)
     gazetteer = Gazetteer(municipalities)
-    towns: dict[str, set[str] | int] = {}
-    counties: dict[str, set[str] | int] = {}
+    towns: dict[str, int] = {}
+    counties: dict[str, int] = {}
+    district_totals: dict[str, int] = defaultdict(int)
     keep_group: set[str] | None = None
     if topic is not None:
         keep_group = {
@@ -209,6 +220,7 @@ def coverage(
     if view == "about":
         town_groups: dict[str, set[str]] = defaultdict(set)
         county_groups: dict[str, set[str]] = defaultdict(set)
+        district_groups: dict[str, set[str]] = defaultdict(set)
         for tag in store.geotags():
             if tag["role"] != "primary" and not include_mentioned:
                 continue
@@ -219,12 +231,17 @@ def coverage(
             if len(tag["geoid"]) == 10:
                 town_groups[tag["geoid"]].add(tag["group_id"])
                 county_groups[_county_of(tag["geoid"])].add(tag["group_id"])
+                for chamber in legislative.CHAMBERS:
+                    for district in in_districts[chamber].get(tag["geoid"], ()):
+                        district_groups[district].add(tag["group_id"])
             else:
                 county_groups[tag["geoid"]].add(tag["group_id"])
         towns = {m.geoid: len(town_groups.get(m.geoid, ())) for m in municipalities}
         counties = {f"{MAINE_STATE_FIPS}{m.county_fips}": 0 for m in municipalities} | {
             county: len(groups) for county, groups in county_groups.items()
         }
+        for district, groups in district_groups.items():
+            district_totals[district] = len(groups)
     else:
         # Each story about Maine, once, at its first publisher's home town.
         credited: dict[str, int] = defaultdict(int)
@@ -241,6 +258,17 @@ def coverage(
         for geoid, value in towns.items():
             county_totals[_county_of(geoid)] += value
         counties = dict(county_totals)
+        # A story is credited to one town, which a split town shares with
+        # each of its districts.
+        for chamber in legislative.CHAMBERS:
+            for geoid, value in towns.items():
+                for district in in_districts[chamber].get(geoid, ()):
+                    district_totals[district] += value
+
+    district_values = {
+        chamber: {district: district_totals.get(district, 0) for district in ids}
+        for chamber, ids in legislative.district_ids(districts).items()
+    }
 
     return {
         "view": view,
@@ -252,6 +280,11 @@ def coverage(
         "county_values": counties,
         "breaks": breaks_for([v for v in towns.values() if v > 0]),
         "county_breaks": breaks_for([v for v in counties.values() if v > 0]),
+        "district_values": district_values,
+        "district_breaks": {
+            chamber: breaks_for([v for v in values.values() if v > 0])
+            for chamber, values in district_values.items()
+        },
         "caveat": CAVEAT,
     }
 
@@ -287,8 +320,12 @@ def stories_for(
     all_scopes: bool = False,
     start: str | None = None,
     end: str | None = None,
+    districts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The stories behind one place's count, newest first.
+
+    The place is a town, a county or a legislative district ("H007"); a
+    district's stories are those about any of its towns.
 
     Stories about Maine only, as every count is, unless ``all_scopes``: the
     Network tab can switch national stories on, and then filters this list to
@@ -300,6 +337,20 @@ def stories_for(
     runs = store.geotag_runs()
     topics = store.story_topics()
     is_county = len(geoid) == 5
+    district_towns: set[str] | None = None
+    if legislative.DISTRICT_ID.match(geoid):
+        if districts is None:
+            districts = GeoStore().read_districts()
+        district_towns = {
+            town["geoid"] for town in legislative.towns_by_district(districts).get(geoid, [])
+        }
+
+    def holds(place: str) -> bool:
+        """Whether a tagged or home GEOID is inside the place asked about."""
+        if district_towns is not None:
+            return place in district_towns
+        return place == geoid or (is_county and len(place) == 10 and _county_of(place) == geoid)
+
     rows: list[dict[str, Any]] = []
 
     maine = maine_story_ids(store)
@@ -312,10 +363,7 @@ def stories_for(
                 continue
             if period is not None and tag["group_id"] not in period:
                 continue
-            hit = tag["geoid"] == geoid or (
-                is_county and len(tag["geoid"]) == 10 and _county_of(tag["geoid"]) == geoid
-            )
-            if not hit:
+            if not holds(tag["geoid"]):
                 continue
             current = by_group.get(tag["group_id"])
             if current is None or (current["role"] == "mentioned" and tag["role"] == "primary"):
@@ -335,7 +383,7 @@ def stories_for(
             if group is None or not first:
                 continue
             home = home_geoid(first[0], gazetteer)[0]
-            if home and (home == geoid or (is_county and _county_of(home) == geoid)):
+            if home and holds(home):
                 publisher = [m for m in group["members"] if m["domain"] == first[0]]
                 rows.append(
                     _story_payload(group, runs.get(group_id), None, publisher, topics=topics)

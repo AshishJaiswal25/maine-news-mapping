@@ -35,6 +35,7 @@ BOUNDARIES_FILE = "boundaries.geojson"
 COUNTIES_FILE = "counties.json"
 COUNTY_BOUNDARIES_FILE = "county_boundaries.geojson"
 POPULATION_FILE = "population.json"
+DISTRICTS_FILE = "districts.json"
 
 
 class GeoManifest(BaseModel):
@@ -95,6 +96,36 @@ class GeoStore:
     @property
     def population_path(self) -> Path:
         return self.directory / POPULATION_FILE
+
+    @property
+    def districts_path(self) -> Path:
+        return self.directory / DISTRICTS_FILE
+
+    def district_boundaries_path(self, chamber: str) -> Path:
+        """``house_boundaries.geojson`` or ``senate_boundaries.geojson``."""
+        return self.directory / f"{chamber}_boundaries.geojson"
+
+    def write_districts(
+        self, payload: dict[str, Any], boundaries: dict[str, dict[str, Any]]
+    ) -> None:
+        """The crosswalk and each chamber's map boundaries, written together."""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        for chamber, collection in boundaries.items():
+            self.district_boundaries_path(chamber).write_text(
+                json.dumps(collection, separators=(",", ":")), encoding="utf-8"
+            )
+        self.districts_path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+
+    def read_districts(self) -> dict[str, Any] | None:
+        """The legislative district crosswalk, or None before ``geo districts`` has run.
+
+        Optional, as population is: every view works without districts, and the
+        map simply offers no district option.
+        """
+        if not self.districts_path.exists():
+            return None
+        payload: dict[str, Any] = json.loads(self.districts_path.read_text(encoding="utf-8"))
+        return payload
 
     def write_population(self, payload: dict[str, Any]) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)

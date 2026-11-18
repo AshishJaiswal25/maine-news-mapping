@@ -137,6 +137,31 @@ class TestGeography:
         assert response.status_code == 503
         assert "geo fetch" in response.json()["detail"]
 
+    def test_district_routes_name_their_remedy_and_keep_counties_apart(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr("src.geo.store.DEFAULT_GEO_DIR", tmp_path / "empty")
+        for route in ("/districts", "/boundaries/house", "/boundaries/senate"):
+            response = client.get(route)
+            assert response.status_code == 503
+            assert "geo districts" in response.json()["detail"]
+        # The county route is declared first and is not taken for a chamber.
+        assert "geo fetch" in client.get("/boundaries/county").json()["detail"]
+        assert client.get("/boundaries/assembly").status_code == 422
+
+    @pytest.mark.parametrize("geoid", ["H007", "S030", "23019", "2301904000"])
+    def test_stories_accept_a_district_as_well_as_a_town_or_county(
+        self, client: TestClient, geoid: str
+    ) -> None:
+        response = client.get("/news/stories", params={"geoid": geoid})
+        assert response.status_code != 422
+
+    @pytest.mark.parametrize("geoid", ["X007", "H07", "230190", "H0070"])
+    def test_stories_refuse_an_id_that_is_none_of_those(
+        self, client: TestClient, geoid: str
+    ) -> None:
+        assert client.get("/news/stories", params={"geoid": geoid}).status_code == 422
+
     def test_municipalities_carry_their_provenance(self, client: TestClient) -> None:
         """A published number must be traceable to a TIGER vintage, so the
         manifest travels with the rows rather than being fetched separately."""

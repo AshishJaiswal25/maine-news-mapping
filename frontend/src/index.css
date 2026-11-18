@@ -901,6 +901,21 @@ body {
   opacity: 0;
   pointer-events: none;
 }
+/* Name over count, so three units fit the panel's width. */
+.segmented-stacked label {
+  flex-direction: column;
+  gap: 0;
+  padding: 4px 2px;
+  line-height: 1.2;
+}
+/* The chamber under Districts: the same control, a step smaller. */
+.segmented-sub {
+  margin-top: 6px;
+}
+.segmented-sub label {
+  padding: 3px 4px;
+  font-size: 11px;
+}
 /* Focus ring survives the visual restyle. */
 .segmented input:focus-visible + *,
 .segmented label:has(input:focus-visible) {
@@ -1240,6 +1255,11 @@ body {
 }
 .top-list button:hover {
   background: var(--accent-soft);
+}
+.top-list small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
 }
 .top-list em {
   font-style: normal;

@@ -41,6 +41,11 @@ export interface MapLayer {
    * place of summing towns, which double-counts anything spanning two towns.
    */
   county_values?: Record<string, number> | null;
+  /**
+   * Per chamber, district id ("H007") to value, when the source computed them
+   * itself. Otherwise the map sums each district's towns.
+   */
+  district_values?: Partial<Record<Chamber, Record<string, number>>> | null;
   /** GEOID to category id, for a categorical map such as the desert view. */
   categories?: Record<string, string> | null;
   geojson: unknown | null;
@@ -54,6 +59,8 @@ export interface MapRenderer {
   zero_style?: "alert" | "quiet";
   /** Class breaks for the county view, when county values are supplied. */
   county_breaks?: number[];
+  /** Class breaks per chamber, when district values are supplied. */
+  district_breaks?: Partial<Record<Chamber, number[]>>;
   /** "desert" shades the county view in the desert map's orange ramp. */
   ramp: "sequential" | "diverging" | "desert";
 }
@@ -78,6 +85,7 @@ export interface MapSpec {
     /** Ready-made entries, for maps whose legend is not a ramp of values. */
     entries?: { label: string; swatch: string; hatched: boolean }[];
     county_entries?: { label: string; swatch: string; hatched: boolean }[];
+    district_entries?: { label: string; swatch: string; hatched: boolean }[];
   };
   popup: { title_field: string | null; fields: string[] };
   label_field: string | null;
@@ -137,8 +145,34 @@ export interface MunicipalitiesResponse {
   municipalities: Municipality[];
 }
 
+/** A chamber of the Maine Legislature: 151 House districts, 35 Senate. */
+export type Chamber = "house" | "senate";
+
 /** Which geographic unit the map draws. */
-export type MapLevel = "town" | "county";
+export type MapLevel = "town" | "county" | Chamber;
+
+/** One town's part of a district, and the share of its residents living there. */
+export interface DistrictTown {
+  geoid: string;
+  population: number;
+  share: number;
+}
+
+export interface District {
+  /** "H007" or "S030": never a five-digit GEOID, which would read as a county. */
+  id: string;
+  number: number;
+  name: string;
+  population: number;
+  /** Most residents first. A town split between districts appears in each. */
+  towns: DistrictTown[];
+}
+
+export interface DistrictsResponse {
+  vintage: string;
+  source: string;
+  chambers: Record<Chamber, District[]>;
+}
 
 export interface County {
   geoid: string;
@@ -194,6 +228,8 @@ export interface NewsDeserts {
   /** County GEOID to the share (percent) of residents living in a desert. */
   county_values: Record<string, number>;
   county_breaks: number[];
+  /** Per chamber, the same share for each district; absent where no town can be seen. */
+  district_values?: Record<Chamber, Record<string, number>>;
   blind_counties: string[];
   headline: {
     desert_population: number | null;
@@ -228,6 +264,9 @@ export interface NewsCoverage {
   county_values: Record<string, number>;
   breaks: number[];
   county_breaks: number[];
+  /** Absent from a server older than the district view. */
+  district_values?: Record<Chamber, Record<string, number>>;
+  district_breaks?: Record<Chamber, number[]>;
   caveat: string;
 }
 

@@ -5,7 +5,9 @@ sign that logic is leaking out of ``src/query`` and into the transport.
 
     POST /ask             ask one question, get a grounded answer
     GET  /boundaries      the 529 municipal polygons, once
+    GET  /boundaries/{unit}  county, House or Senate district polygons, once each
     GET  /municipalities  the 529 attribute rows, once
+    GET  /districts       House and Senate districts and the towns each holds
     GET  /health          liveness
     GET  /news/summary    the news window: counts, caveats, what needs review
     GET  /news/coverage   per-town and per-county story counts for one view
@@ -172,6 +174,46 @@ async def county_boundaries() -> FileResponse:
     )
 
 
+NO_DISTRICTS = "No legislative districts have been ingested. Run `python main.py geo districts`."
+
+
+@router.get("/boundaries/{chamber}")
+async def district_boundaries(chamber: Literal["house", "senate"]) -> FileResponse:
+    """One chamber's legislative districts, the map's third unit.
+
+    Declared after ``/boundaries/county`` so that path keeps its own route.
+    """
+    store = GeoStore()
+    path = store.district_boundaries_path(chamber)
+    if not path.exists():
+        raise HTTPException(
+            status_code=503,
+            detail=NO_DISTRICTS,
+        )
+    return FileResponse(
+        path,
+        media_type="application/geo+json",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/districts")
+async def districts() -> dict[str, Any]:
+    """House and Senate districts, each with its towns and their share of residents.
+
+    The map rolls town values up with this, and names a district's towns on
+    hover. A town split between districts appears in each, with the share of
+    its residents that lives there.
+    """
+    payload = GeoStore().read_districts()
+    if payload is None:
+        raise HTTPException(
+            status_code=503,
+            detail=NO_DISTRICTS,
+        )
+    return payload
+
+
 @router.get("/counties")
 async def counties() -> dict[str, Any]:
     """Attribute rows for Maine's 16 counties."""
@@ -244,7 +286,7 @@ async def news_coverage(
     start: date | None = None,
     end: date | None = None,
 ) -> dict[str, Any]:
-    """Story counts per town and per county.
+    """Story counts per town, per county and per legislative district.
 
     ``about`` counts distinct stories by the places Claude tagged; ``published``
     counts outlet copies at each outlet's home town. ``start`` and ``end`` count
@@ -263,7 +305,8 @@ async def news_coverage(
 
 @router.get("/news/stories")
 async def news_stories(
-    geoid: str = Query(min_length=5, max_length=10, pattern=r"^\d+$"),
+    # A town (10 digits), a county (5) or a district ("H007", "S030").
+    geoid: str = Query(min_length=4, max_length=10, pattern=r"^(\d{5}|\d{10}|[HS]\d{3})$"),
     view: Literal["about", "published"] = "about",
     include_mentioned: bool = False,
     limit: int = Query(default=200, ge=1, le=1000),
@@ -271,8 +314,8 @@ async def news_stories(
     start: date | None = None,
     end: date | None = None,
 ) -> dict[str, Any]:
-    """The stories behind one town's or county's count, dated between ``start``
-    and ``end`` when either is given."""
+    """The stories behind one town's, county's or district's count, dated
+    between ``start`` and ``end`` when either is given."""
     from src.news import query
 
     first, last = _days(start, end)

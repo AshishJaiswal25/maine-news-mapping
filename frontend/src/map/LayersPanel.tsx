@@ -4,6 +4,10 @@
  * Every control here changes how existing data is drawn. None of them fetches
  * anything, which is why switching any of them is instant.
  *
+ * Legislative districts are the third unit, House or Senate. The chamber is
+ * remembered on its own, so switching away to towns and back returns to the
+ * chamber the reader last chose.
+ *
  * The overlays are not decoration. County lines are what let a reader locate a
  * town they do not know, and the unorganized-territory overlay makes visible a
  * fact the map would otherwise imply wrongly: 42 of Maine's subdivisions have
@@ -15,11 +19,13 @@
  * readers work as they would on the unstyled controls.
  */
 
-import type { MapLevel } from "../api/types";
+import type { Chamber, MapLevel } from "../api/types";
 import { BASEMAPS, basemapById } from "./basemaps";
 
 export interface LayerState {
   level: MapLevel;
+  /** The chamber the Districts unit shows, kept while another unit is up. */
+  chamber: Chamber;
   basemap: string;
   showCountyLines: boolean;
   showUnorganized: boolean;
@@ -30,16 +36,24 @@ interface Props {
   state: LayerState;
   onChange: (next: LayerState) => void;
   countiesAvailable: boolean;
+  /** Districts per chamber, or null when none have been ingested. */
+  districtCounts: Record<Chamber, number> | null;
 }
 
-export function LayersPanel({ state, onChange, countiesAvailable }: Props) {
+const CHAMBERS: { id: Chamber; label: string }[] = [
+  { id: "house", label: "House" },
+  { id: "senate", label: "Senate" },
+];
+
+export function LayersPanel({ state, onChange, countiesAvailable, districtCounts }: Props) {
   const set = (patch: Partial<LayerState>) => onChange({ ...state, ...patch });
+  const districts = state.level === "house" || state.level === "senate";
 
   return (
     <div className="panel layers-panel">
       <section>
         <h3>Unit</h3>
-        <div className="segmented" role="radiogroup" aria-label="Map unit">
+        <div className="segmented segmented-stacked" role="radiogroup" aria-label="Map unit">
           <label className={state.level === "town" ? "is-active" : ""}>
             <input
               type="radio"
@@ -66,7 +80,47 @@ export function LayersPanel({ state, onChange, countiesAvailable }: Props) {
             />
             Counties<em>16</em>
           </label>
+          <label
+            className={[districts ? "is-active" : "", districtCounts ? "" : "is-disabled"]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            <input
+              type="radio"
+              name="map-level"
+              checked={districts}
+              onChange={() => set({ level: state.chamber })}
+              disabled={!districtCounts}
+            />
+            Districts<em>{districtCounts?.[state.chamber] ?? "–"}</em>
+          </label>
         </div>
+        {districts && districtCounts && (
+          <>
+            <div
+              className="segmented segmented-sub"
+              role="radiogroup"
+              aria-label="Legislative chamber"
+            >
+              {CHAMBERS.map((chamber) => (
+                <label key={chamber.id} className={state.level === chamber.id ? "is-active" : ""}>
+                  <input
+                    type="radio"
+                    name="map-chamber"
+                    checked={state.level === chamber.id}
+                    onChange={() => set({ level: chamber.id, chamber: chamber.id })}
+                  />
+                  {chamber.label}
+                  <em>{districtCounts[chamber.id]}</em>
+                </label>
+              ))}
+            </div>
+            <p className="hint">
+              Maine Legislature districts. A town split between districts, like Portland, counts
+              in each.
+            </p>
+          </>
+        )}
       </section>
 
       <section>
@@ -156,6 +210,7 @@ function Switch({ label, checked, onChange, disabled, badge, hint }: SwitchProps
 
 export const DEFAULT_LAYER_STATE: LayerState = {
   level: "town",
+  chamber: "house",
   basemap: "light",
   showCountyLines: false,
   showUnorganized: false,

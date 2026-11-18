@@ -12,6 +12,7 @@ straight into Excel, R or pandas, and one summary:
 Article text is never written. It is publishers' text, kept locally only to
 tag from (see ``src.news.store``), and a CSV is exactly the kind of file that
 gets passed around. Each copy records whether its text was fetched instead.
+The text goes only to the private research archive (``src.news.archive``).
 
 Files are UTF-8 with a byte-order mark so Excel opens accented names intact.
 """
@@ -21,6 +22,7 @@ from __future__ import annotations
 import csv
 import json
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -98,15 +100,11 @@ def _write(path: Path, columns: list[str], rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
-def export_csv(
-    store: NewsStore, out_dir: Path, municipalities: list[Municipality]
-) -> dict[str, int]:
-    """Write the three tables to ``out_dir``; return row counts by file name."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+def place_namer(municipalities: list[Municipality]) -> Callable[[str], tuple[str, str, str]]:
+    """A lookup of (name, type, county) for a town or county GEOID."""
     towns = {m.geoid: m for m in municipalities}
 
     def place_of(geoid: str) -> tuple[str, str, str]:
-        """(name, type, county) for a town or county GEOID."""
         if len(geoid) == 5:
             county = f"{MAINE_COUNTIES.get(geoid[2:], geoid)} County"
             return county, "county", county
@@ -118,6 +116,16 @@ def export_csv(
             town.muni_type.value,
             f"{MAINE_COUNTIES.get(town.county_fips, town.county_fips)} County",
         )
+
+    return place_of
+
+
+def export_csv(
+    store: NewsStore, out_dir: Path, municipalities: list[Municipality]
+) -> dict[str, int]:
+    """Write the three tables to ``out_dir``; return row counts by file name."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    place_of = place_namer(municipalities)
 
     groups = sorted(store.groups(), key=lambda g: (g["canonical"]["published_at"], g["group_id"]))
     runs = store.geotag_runs()

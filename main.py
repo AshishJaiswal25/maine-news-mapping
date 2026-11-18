@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
@@ -321,6 +321,50 @@ def geo_population(
             f"{len(missing)} subdivisions have no estimate: {', '.join(missing[:10])}",
             fg=typer.colors.YELLOW,
         )
+
+
+@geo_app.command("districts")
+def geo_districts() -> None:
+    """Ingest Maine's House and Senate districts and which towns each one holds.
+
+    Free and deterministic. Boundaries come from TIGERweb; the town crosswalk
+    places every 2020 Census block in its town and its district, so a split
+    town's residents are divided exactly. Takes a few minutes.
+    """
+    from src.geo import districts
+
+    configure_logging()
+    store = GeoStore()
+    try:
+        municipalities = store.read_municipalities()
+        towns = [m.geoid for m in municipalities]
+        payload, boundaries = districts.fetch(
+            {m.geoid: (m.longitude, m.latitude) for m in municipalities}
+        )
+    except (GeoNotIngestedError, districts.DistrictError, tiger.TigerError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(code=1) from exc
+
+    problems = districts.check(payload, towns)
+    if problems:
+        for problem in problems:
+            typer.secho(problem, fg=typer.colors.RED)
+        typer.secho("Nothing written.", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    store.write_districts(payload, boundaries)
+    for chamber in districts.CHAMBERS:
+        rows = payload["chambers"][chamber]
+        split = sum(
+            1
+            for towns_in in districts.districts_by_town(payload)[chamber].values()
+            if len(towns_in) > 1
+        )
+        typer.secho(
+            f"{chamber.title()}: {len(rows)} districts, {split} towns split between districts.",
+            bold=True,
+        )
+    typer.secho(f"Wrote {store.districts_path} ({payload['vintage']} districts).", bold=True)
 
 
 @app.command()
@@ -942,6 +986,90 @@ def news_export(
     counts = export_csv(_news_store(), Path(out), GeoStore().read_municipalities())
     for name, rows in counts.items():
         typer.echo(f"  {Path(out) / name}  {rows:,} rows")
+
+
+@news_app.command("archive")
+def news_archive(
+    out: Annotated[
+        str, typer.Option("--out", help="The clone of the private articles repo to write into.")
+    ] = ".archive",
+) -> None:
+    """Write every article, with its text, into the private research archive."""
+    _require_geo()
+    from pathlib import Path
+
+    from src.news.archive import write_archive
+
+    totals = write_archive(_news_store(), Path(out), GeoStore().read_municipalities())
+    typer.echo(
+        f"Archive {out}: {totals['articles']:,} articles ({totals['with_text']:,} with text), "
+        f"{totals['days']} days, {totals['first_day']} to {totals['last_day']}; "
+        f"rewrote the window's {totals['window_days']} days."
+    )
+
+
+@news_app.command("scrape-sites")
+def news_scrape_sites(
+    sites_csv: Annotated[
+        str, typer.Argument(help="CSV of outlets, with 'outlet' and 'website' columns.")
+    ],
+    since: Annotated[str, typer.Option("--since", help="First publication day, YYYY-MM-DD.")],
+    until: Annotated[
+        str | None, typer.Option("--until", help="Last publication day; default today.")
+    ] = None,
+    out: Annotated[
+        str, typer.Option("--out", help="Where to write articles.jsonl and sites.csv.")
+    ] = "data/news/scraped",
+) -> None:
+    """Collect a period's articles from outlets' own websites, honouring robots.txt.
+
+    For outlets Media Cloud does not collect. The articles, text included, stay
+    under data/news/, which is never committed.
+    """
+    import csv
+    import datetime as dt
+    from pathlib import Path
+
+    from src.sources.sites import scrape_sites, sites_from_rows
+
+    first = dt.date.fromisoformat(since)
+    last = dt.date.fromisoformat(until) if until else dt.date.today()
+    with Path(sites_csv).open(encoding="utf-8-sig", newline="") as handle:
+        sites = sites_from_rows(csv.DictReader(handle))
+    folder = Path(out) / f"{first}_to_{last}"
+    folder.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"{len(sites)} sites, articles published {first} to {last}, into {folder}")
+
+    done = 0
+    with (folder / "articles.partial.jsonl").open("w", encoding="utf-8") as partial:
+
+        def on_site(report: Any, found: list[dict[str, Any]]) -> None:
+            nonlocal done
+            done += 1
+            for article in found:
+                partial.write(json.dumps(article, ensure_ascii=False) + "\n")
+            partial.flush()
+            typer.echo(
+                f"[{done}/{len(sites)}] {report.site}: {report.status}, {report.kept} kept"
+                + (f" ({report.note})" if report.note else ""),
+            )
+
+        reports, articles = asyncio.run(scrape_sites(sites, first, last, on_site=on_site))
+
+    with (folder / "articles.jsonl").open("w", encoding="utf-8") as handle:
+        for article in sorted(articles, key=lambda a: (a["site"], a["published"], a["url"])):
+            handle.write(json.dumps(article, ensure_ascii=False) + "\n")
+    (folder / "articles.partial.jsonl").unlink()
+    rows = [report.as_row() for report in sorted(reports, key=lambda r: r.site)]
+    with (folder / "sites.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    with_articles = sum(1 for report in reports if report.kept)
+    typer.echo(
+        f"{len(articles):,} articles from {with_articles} of {len(sites)} sites; "
+        f"see {folder / 'sites.csv'}",
+    )
 
 
 @news_app.command("status")

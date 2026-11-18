@@ -394,6 +394,52 @@ def test_stories_for_a_county_include_its_towns(store: NewsStore, gazetteer: Gaz
     assert sorted(result["stories"][0]["outlets"]) == ["bangordailynews.com", "pressherald.com"]
 
 
+# Bangor wholly in H001; Brewer split between H001 and H002; both in one Senate seat.
+DISTRICTS = {
+    "chambers": {
+        "house": [
+            {"id": "H001", "towns": [{"geoid": "2301904000"}, {"geoid": "2301906000"}]},
+            {"id": "H002", "towns": [{"geoid": "2301906000"}]},
+            {"id": "H003", "towns": [{"geoid": "2302945000"}]},
+        ],
+        "senate": [
+            {"id": "S001", "towns": [{"geoid": "2301904000"}, {"geoid": "2301906000"}]},
+        ],
+    }
+}
+
+
+def test_districts_count_a_story_once_each_and_share_a_split_town(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality]
+) -> None:
+    _seed(store, gazetteer)
+    about = query.coverage(store, "about", municipalities=municipalities, districts=DISTRICTS)
+    # One story about Bangor and Brewer: once in H001, which holds both, and
+    # once in H002, which holds part of Brewer.
+    assert about["district_values"]["house"] == {"H001": 1, "H002": 1, "H003": 0}
+    assert about["district_values"]["senate"] == {"S001": 1}
+    assert about["district_breaks"]["house"] == [1]
+
+    published = query.coverage(
+        store, "published", municipalities=municipalities, districts=DISTRICTS
+    )
+    # Credited once, to BDN's home town Bangor, which is only in H001.
+    assert published["district_values"]["house"] == {"H001": 1, "H002": 0, "H003": 0}
+
+
+def test_stories_for_a_district_are_its_towns_stories(
+    store: NewsStore, gazetteer: Gazetteer
+) -> None:
+    _seed(store, gazetteer)
+
+    def total(geoid: str) -> int:
+        return query.stories_for(store, geoid, "about", gazetteer=gazetteer, districts=DISTRICTS)[
+            "total"
+        ]
+
+    assert (total("H002"), total("S001"), total("H003"), total("H099")) == (1, 1, 0, 0)
+
+
 def _seed_later_bangor_story(store: NewsStore, gazetteer: Gazetteer) -> None:
     """_seed, plus a second Bangor story from the same outlet two days later."""
     _seed(store, gazetteer)
@@ -805,6 +851,66 @@ def test_export_writes_joinable_tables_without_article_text(
     with (tmp_path / "story_copies.csv").open(encoding="utf-8-sig") as handle:
         copies = {row["copy_id"]: row for row in csv.DictReader(handle)}
     assert copies["1"]["text_status"] == "ok" and copies["2"]["text_status"] == "not_fetched"
+
+
+def test_archive_keeps_each_day_with_its_text_and_days_the_window_left(
+    store: NewsStore, gazetteer: Gazetteer, municipalities: list[Municipality], tmp_path: Path
+) -> None:
+    import csv
+    import datetime as dt
+    import json
+
+    from src.news.archive import write_archive
+
+    _seed_later_bangor_story(store, gazetteer)
+    store.save_text(
+        {
+            "story_id": "1",
+            "status": "ok",
+            "source": "url",
+            "http_status": 200,
+            "text": "Bangor and Brewer agreed on Tuesday.",
+            "chars": 36,
+            "detail": None,
+            "fetched_at": "now",
+        }
+    )
+    out = tmp_path / "archive"
+    # A day the window has already rolled past, archived by an earlier run.
+    (out / "articles").mkdir(parents=True)
+    kept = {
+        "id": "0",
+        "story_id": "0",
+        "outlet": "a.com",
+        "places": [],
+        "also_topics": [],
+        "text": "x",
+    }
+    (out / "articles" / "2026-09-01.jsonl").write_text(json.dumps(kept) + "\n", encoding="utf-8")
+
+    totals = write_archive(store, out, municipalities, today=dt.date(2026, 10, 6))
+    assert sorted(p.name for p in (out / "articles").iterdir()) == [
+        "2026-09-01.jsonl",
+        "2026-10-01.jsonl",
+        "2026-10-03.jsonl",
+    ]
+    assert totals["articles"] == 5 and totals["with_text"] == 2 and totals["window_days"] == 2
+
+    day = [json.loads(line) for line in (out / "articles" / "2026-10-01.jsonl").open()]
+    assert [row["id"] for row in day] == ["1", "2", "3"]
+    first, copy = day[0], day[1]
+    assert first["text"] == "Bangor and Brewer agreed on Tuesday." and first["text_status"] == "ok"
+    assert copy["text"] is None and copy["text_status"] == "not_fetched"
+    assert first["story_id"] == copy["story_id"] and first["scope"] == "regional"
+    assert [p["name"] for p in first["places"]] == ["Bangor city", "Brewer city"]
+
+    # The spreadsheet rows carry no text, the kept day included.
+    sheets = {p.name: p.read_text(encoding="utf-8-sig") for p in (out / "metadata").iterdir()}
+    assert sorted(sheets) == ["2026-09.csv", "2026-10.csv"]
+    assert all("agreed on Tuesday" not in sheet for sheet in sheets.values())
+    rows = list(csv.DictReader(sheets["2026-10.csv"].splitlines()))
+    assert rows[0]["primary_places"] == "Bangor city; Brewer city"
+    assert "| Articles | 5 |" in (out / "README.md").read_text(encoding="utf-8")
 
 
 # --- Ask over the news window ------------------------------------------------------

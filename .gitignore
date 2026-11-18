@@ -28,6 +28,8 @@ data/geo/
 data/news/
 # Worktree of origin/main that scripts/daily-update.sh publishes the snapshot from.
 .publish/
+# Clone of the private article archive (article text); see scripts/archive-articles.sh.
+.archive/
 *.zip
 *.shp
 *.shx

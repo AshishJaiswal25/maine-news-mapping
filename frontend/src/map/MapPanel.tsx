@@ -25,13 +25,28 @@ import type Polygon from "@arcgis/core/geometry/Polygon";
 import Basemap from "@arcgis/core/Basemap";
 import WebTileLayer from "@arcgis/core/layers/WebTileLayer";
 
-import { boundariesUrl, fetchCounties, fetchMunicipalities } from "../api/client";
-import type { County, MapSpec, Municipality, SelectedPlace, SurveyNote } from "../api/types";
+import {
+  boundariesUrl,
+  fetchCounties,
+  fetchDistricts,
+  fetchMunicipalities,
+} from "../api/client";
+import type {
+  Chamber,
+  County,
+  District,
+  DistrictsResponse,
+  MapLevel,
+  MapSpec,
+  Municipality,
+  SelectedPlace,
+  SurveyNote,
+} from "../api/types";
 import { prefersLessMotion } from "../motion";
-import { countyRendererFor, rendererFor } from "./applySpec";
+import { countyRendererFor, districtRendererFor, rendererFor } from "./applySpec";
 import { type BasemapOption, basemapById } from "./basemaps";
 import { DEFAULT_LAYER_STATE, type LayerState, LayersPanel } from "./LayersPanel";
-import { displayNames } from "./names";
+import { displayNames, districtTowns } from "./names";
 import { COLOURS, legendFor, symbolFor } from "./stateColouring";
 import { TownSearch } from "./TownSearch";
 import { type TownOption, townOptions } from "./townMatch";
@@ -129,7 +144,7 @@ interface Props {
   spec: MapSpec | null;
   note: SurveyNote | null;
   onMunicipalitiesLoaded?: (municipalities: Municipality[]) => void;
-  /** Called with the town or county clicked, whichever unit is showing. */
+  /** Called with the town, county or district clicked, whichever unit is showing. */
   onSelect?: (place: SelectedPlace) => void;
   /** Reports the unit the reader switched to, so a caller can follow it. */
   onLevelChange?: (level: SelectedPlace["level"]) => void;
@@ -160,19 +175,22 @@ export function MapPanel({
   const containerRef = useRef<HTMLDivElement>(null);
   const townLayerRef = useRef<GeoJSONLayer | null>(null);
   const countyLayerRef = useRef<GeoJSONLayer | null>(null);
+  const districtLayerRefs = useRef<Partial<Record<Chamber, GeoJSONLayer>>>({});
   const countyLinesRef = useRef<GeoJSONLayer | null>(null);
   const unorganizedRef = useRef<GeoJSONLayer | null>(null);
   const viewRef = useRef<MapView | null>(null);
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYER_STATE);
   const [countiesAvailable, setCountiesAvailable] = useState(false);
+  // The districts and their towns, once both chambers' boundaries have loaded.
+  const [districts, setDistricts] = useState<DistrictsResponse | null>(null);
   const [countyNames, setCountyNames] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   // The place under the pointer, named the way the panel names it, with a
-  // town's county under its name.
+  // town's county, or a district's towns, under its name.
   const [hover, setHover] = useState<{
     name: string;
-    county?: string;
+    detail?: string;
     x: number;
     y: number;
   } | null>(null);
@@ -193,18 +211,34 @@ export function MapPanel({
     let view: MapView | undefined;
     let blobUrl: string | undefined;
     let countyBlobUrl: string | undefined;
+    const districtBlobUrls: string[] = [];
     let cancelled = false;
 
     async function build() {
       try {
-        const [boundaries, muniResponse, countyBoundaries, countyResponse] = await Promise.all([
+        const optional = (level: MapLevel) =>
+          fetch(boundariesUrl(level))
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+        const [
+          boundaries,
+          muniResponse,
+          countyBoundaries,
+          countyResponse,
+          houseBoundaries,
+          senateBoundaries,
+          districtResponse,
+        ] = await Promise.all([
           fetch(boundariesUrl("town")).then((r) => {
             if (!r.ok) throw new Error("No boundary set has been ingested yet.");
             return r.json();
           }),
           fetchMunicipalities(),
-          fetch(boundariesUrl("county")).then((r) => (r.ok ? r.json() : null)),
+          optional("county"),
           fetchCounties().catch(() => ({ counties: [] as County[] })),
+          optional("house"),
+          optional("senate"),
+          fetchDistricts().catch(() => null),
         ]);
         if (cancelled) return;
 
@@ -310,6 +344,54 @@ export function MapPanel({
           : null;
         countyLinesRef.current = countyLines;
 
+        // Each chamber's districts, a static layer like the counties. Both are
+        // optional: without them the map offers no district unit at all.
+        const districtById = new Map<string, District>(
+          districtResponse
+            ? [...districtResponse.chambers.house, ...districtResponse.chambers.senate].map(
+                (district) => [district.id, district],
+              )
+            : [],
+        );
+        const districtLayers: Partial<Record<Chamber, GeoJSONLayer>> = {};
+        const chamberBoundaries: [Chamber, { features: { properties: { geoid: string } }[] }][] =
+          [
+            ["house", houseBoundaries],
+            ["senate", senateBoundaries],
+          ];
+        for (const [chamber, collection] of chamberBoundaries) {
+          if (!collection || !districtResponse) continue;
+          const url = URL.createObjectURL(
+            new Blob(
+              [
+                JSON.stringify({
+                  ...collection,
+                  features: collection.features.map((feature, index) => ({
+                    ...feature,
+                    properties: {
+                      OBJECTID: index + 1,
+                      geoid: feature.properties.geoid,
+                      name: districtById.get(feature.properties.geoid)?.name ?? "District",
+                    },
+                  })),
+                }),
+              ],
+              { type: "application/geo+json" },
+            ),
+          );
+          districtBlobUrls.push(url);
+          districtLayers[chamber] = new GeoJSONLayer({
+            url,
+            objectIdField: "OBJECTID",
+            outFields: ["geoid", "name"],
+            title: chamber === "house" ? "Maine House districts" : "Maine Senate districts",
+            visible: false,
+            renderer: { type: "simple", symbol: symbolFor("not_surveyed") } as never,
+            popupEnabled: false,
+          });
+        }
+        districtLayerRefs.current = districtLayers;
+
         // The 42 subdivisions with no town government. Substantive rather than
         // decorative: they have no selectboard to report on, so their apparent
         // coverage gap is a fact about Maine's organisation, not journalism.
@@ -339,6 +421,7 @@ export function MapPanel({
             layers: [
               layer,
               ...(countyLayer ? [countyLayer] : []),
+              ...Object.values(districtLayers),
               ...(countyLines ? [countyLines] : []),
               unorganized,
             ],
@@ -348,59 +431,72 @@ export function MapPanel({
         });
         viewRef.current = view;
 
-        // One handler for both units: hit-test whichever data layer is visible.
+        // The data layer for each unit. Exactly one is visible at a time, and
+        // the click and hover handlers hit-test that one.
+        const units: { layer: GeoJSONLayer; level: MapLevel }[] = [
+          { layer, level: "town" },
+          ...(countyLayer ? [{ layer: countyLayer, level: "county" as const }] : []),
+          ...(Object.entries(districtLayers) as [Chamber, GeoJSONLayer][]).map(
+            ([chamber, districtLayer]) => ({ layer: districtLayer, level: chamber }),
+          ),
+        ];
+        const shownUnit = () => units.find((unit) => unit.layer.visible) ?? null;
+        // Names come from the attribute rows loaded with the map, so a place
+        // always reads "Brewer city" or "House District 7", never a bare id.
+        const nameOf = (level: MapLevel, geoid: string) =>
+          level === "town"
+            ? townNames[geoid]
+            : level === "county"
+              ? countyByGeoid.get(geoid)?.name
+              : districtById.get(geoid)?.name;
+
         view.on("click", async (event) => {
           // On the News map a click moves on from a searched town, so its
           // outline goes. In Ask the outline belongs to the answer and stays.
           if (searchableRef.current) clearOutline();
-          const target = layer.visible ? layer : countyLayer;
-          if (!view || !target || !onSelectRef.current) return;
-          const hit = await view.hitTest(event, { include: [target] });
+          const unit = shownUnit();
+          if (!view || !unit || !onSelectRef.current) return;
+          const hit = await view.hitTest(event, { include: [unit.layer] });
           const graphic = hit.results.find((result) => result.type === "graphic");
           const attributes = graphic && "graphic" in graphic ? graphic.graphic.attributes : null;
           if (attributes?.geoid) {
             const geoid = String(attributes.geoid);
-            const level = target === layer ? "town" : "county";
-            // The name comes from the attribute rows loaded with the map, so
-            // a click always shows "Brewer city", never a bare GEOID.
-            const known = level === "town" ? townNames[geoid] : countyByGeoid.get(geoid)?.name;
             onSelectRef.current({
               geoid,
-              name: known ?? (attributes.name ? String(attributes.name) : geoid),
-              level,
+              name: nameOf(unit.level, geoid) ?? (attributes.name ? String(attributes.name) : geoid),
+              level: unit.level,
             });
           }
         });
 
-        // Hovering names the place under the pointer: a town in the town view,
-        // a county in the county view. One hit test in flight at a time, so a
-        // fast-moving mouse does not queue hundreds of them.
+        // Hovering names the place under the pointer, in whichever unit is
+        // showing. One hit test in flight at a time, so a fast-moving mouse
+        // does not queue hundreds of them.
         let hovering = false;
         view.on("pointer-move", (event) => {
           if (hovering || !view) return;
-          const target = layer.visible ? layer : countyLayer;
-          if (!target) return;
+          const unit = shownUnit();
+          if (!unit) return;
           hovering = true;
           const { x, y } = event;
           view
-            .hitTest(event, { include: [target] })
+            .hitTest(event, { include: [unit.layer] })
             .then((hit) => {
               const graphic = hit.results.find((result) => result.type === "graphic");
               const attributes =
                 graphic && "graphic" in graphic ? graphic.graphic.attributes : null;
               const geoid = attributes?.geoid ? String(attributes.geoid) : null;
-              const name = geoid
-                ? target === layer
-                  ? townNames[geoid]
-                  : countyByGeoid.get(geoid)?.name
-                : undefined;
-              // A town's GEOID starts with its county's, so the county
-              // needs no lookup table of its own.
-              const county =
-                geoid && target === layer
+              const name = geoid ? nameOf(unit.level, geoid) : undefined;
+              // A town's GEOID starts with its county's, so the county needs
+              // no lookup table of its own; a district names its towns.
+              const district = geoid ? districtById.get(geoid) : undefined;
+              const detail =
+                geoid && unit.level === "town"
                   ? countyByGeoid.get(geoid.slice(0, 5))?.full_name
-                  : undefined;
-              setHover(name ? { name, county, x, y } : null);
+                  : district
+                    ? districtTowns(district, townNames)
+                    : undefined;
+              setHover(name ? { name, detail, x, y } : null);
               if (containerRef.current) containerRef.current.style.cursor = name ? "pointer" : "";
             })
             .catch(() => undefined)
@@ -411,6 +507,7 @@ export function MapPanel({
         view.on("pointer-leave", () => setHover(null));
 
         setCountyNames(Object.fromEntries(countyResponse.counties.map((c) => [c.geoid, c.name])));
+        if (districtLayers.house && districtLayers.senate) setDistricts(districtResponse);
         setMunicipalities(muniResponse.municipalities);
         onMunicipalitiesLoaded?.(muniResponse.municipalities);
       } catch (exc) {
@@ -425,12 +522,13 @@ export function MapPanel({
       view?.destroy();
       if (blobUrl) URL.revokeObjectURL(blobUrl);
       if (countyBlobUrl) URL.revokeObjectURL(countyBlobUrl);
+      for (const url of districtBlobUrls) URL.revokeObjectURL(url);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Every answer is a renderer swap. No features change, no data is refetched.
-  // Both levels are recomputed so switching between them is also instant.
+  // Every level is recomputed so switching between them is also instant.
   useEffect(() => {
     if (municipalities.length === 0 || !spec || !note) return;
     if (townLayerRef.current) {
@@ -439,7 +537,20 @@ export function MapPanel({
     if (countyLayerRef.current) {
       countyLayerRef.current.renderer = countyRendererFor(spec, municipalities, note) as never;
     }
-  }, [spec, note, municipalities]);
+    if (districts) {
+      for (const [chamber, districtLayer] of Object.entries(districtLayerRefs.current) as [
+        Chamber,
+        GeoJSONLayer,
+      ][]) {
+        districtLayer.renderer = districtRendererFor(
+          spec,
+          chamber,
+          districts.chambers[chamber],
+          note,
+        ) as never;
+      }
+    }
+  }, [spec, note, municipalities, districts]);
 
   // Every control below changes how existing layers draw. None fetches.
   useEffect(() => {
@@ -452,6 +563,10 @@ export function MapPanel({
     if (county) {
       county.visible = layers.level === "county";
       county.opacity = layers.opacity;
+    }
+    for (const [chamber, districtLayer] of Object.entries(districtLayerRefs.current)) {
+      districtLayer.visible = layers.level === chamber;
+      districtLayer.opacity = layers.opacity;
     }
     if (countyLinesRef.current) {
       // Redundant while the county view is showing its own boundaries.
@@ -486,8 +601,8 @@ export function MapPanel({
   }
 
   /**
-   * Outline towns (10-digit GEOIDs) and counties (5-digit) and zoom to them,
-   * with some room around so the neighbours say where they are.
+   * Outline towns (10-digit GEOIDs), counties (5-digit) and districts ("H007")
+   * and zoom to them, with some room around so the neighbours say where they are.
    */
   async function showPlaces(geoids: string[]) {
     const view = viewRef.current;
@@ -496,9 +611,13 @@ export function MapPanel({
     const inList = (ids: string[]) => ids.map((id) => `'${id}'`).join(", ");
     const towns = geoids.filter((id) => /^\d{10}$/.test(id));
     const counties = geoids.filter((id) => /^\d{5}$/.test(id));
+    const house = geoids.filter((id) => /^H\d{3}$/.test(id));
+    const senate = geoids.filter((id) => /^S\d{3}$/.test(id));
     const queries = [
       towns.length > 0 ? { layer: townLayerRef.current, ids: towns } : null,
       counties.length > 0 ? { layer: countyLayerRef.current, ids: counties } : null,
+      house.length > 0 ? { layer: districtLayerRefs.current.house ?? null, ids: house } : null,
+      senate.length > 0 ? { layer: districtLayerRefs.current.senate ?? null, ids: senate } : null,
     ].flatMap((query) =>
       query?.layer
         ? [
@@ -530,9 +649,9 @@ export function MapPanel({
       }
     }
     const extent = extents.reduce((all: Extent, next) => all.union(next), extents[0].clone());
-    // A lone town gets three times its size; a county, or several places, is
-    // already big enough to show where it sits.
-    const room = towns.length === 1 && counties.length === 0 ? 3 : 1.6;
+    // A lone town gets three times its size; a county, a district or several
+    // places is already big enough to show where it sits.
+    const room = towns.length === 1 && geoids.length === 1 ? 3 : 1.6;
     const arrived = await view
       .goTo(extent.expand(room), { duration: 900 })
       .then(() => true)
@@ -571,7 +690,7 @@ export function MapPanel({
 
   /** Zoom to a searched town, outline it, and open it as a click would. */
   function findTown(option: TownOption) {
-    // A town cannot be seen in the county view, so the map shows towns.
+    // A town cannot be seen in a coarser unit, so the map shows towns.
     if (layers.level !== "town") setLayers((state) => ({ ...state, level: "town" }));
     onSelectRef.current?.({ geoid: option.geoid, name: option.name, level: "town" });
     void showPlaces([option.geoid]);
@@ -597,7 +716,7 @@ export function MapPanel({
       {hover && (
         <div className="map-hover" style={{ left: hover.x + 14, top: hover.y + 14 }}>
           {hover.name}
-          {hover.county && <small>{hover.county}</small>}
+          {hover.detail && <small>{hover.detail}</small>}
         </div>
       )}
 
@@ -614,7 +733,19 @@ export function MapPanel({
         <div className="map-overlay map-note">{spec.reason}</div>
       )}
 
-      <LayersPanel state={layers} onChange={setLayers} countiesAvailable={countiesAvailable} />
+      <LayersPanel
+        state={layers}
+        onChange={setLayers}
+        countiesAvailable={countiesAvailable}
+        districtCounts={
+          districts
+            ? {
+                house: districts.chambers.house.length,
+                senate: districts.chambers.senate.length,
+              }
+            : null
+        }
+      />
 
       <div className="legend">
         {legend.map((entry) => (

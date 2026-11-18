@@ -192,6 +192,59 @@ def test_deserts_payload(store: NewsStore, municipalities: list[Municipality]) -
     assert "23005" not in result["county_values"]
 
 
+def test_district_shares_divide_a_split_town_and_skip_what_cannot_be_seen(
+    store: NewsStore, municipalities: list[Municipality]
+) -> None:
+    store.upsert_stories(
+        [
+            _story("1", "Machias select board approves budget", "machiasnews.com"),
+            _story("2", "Bangor High wins the regional final", "wabi.tv"),
+        ]
+    )
+    store.replace_groups(dedup.group_stories(store.stories()))
+    _tag(store, "1", MACHIAS, "government")
+    _tag(store, "2", BANGOR, "sports")
+    store.set_meta("window", {"start": "2026-07-17", "end": "2026-10-14", "days": 90})
+    people = {BANGOR: 32_000, BREWER: 9_600, PORTLAND: 68_000, MACHIAS: 2_000}
+    districts = {
+        "chambers": {
+            "house": [
+                {
+                    "id": "H001",
+                    "towns": [{"geoid": BANGOR, "share": 1.0}, {"geoid": MACHIAS, "share": 1.0}],
+                },
+                {
+                    "id": "H002",
+                    "towns": [{"geoid": BREWER, "share": 0.5}, {"geoid": PORTLAND, "share": 1.0}],
+                },
+                {"id": "H003", "towns": [{"geoid": PORTLAND, "share": 1.0}]},
+            ],
+            "senate": [
+                {
+                    "id": "S001",
+                    "towns": [{"geoid": BREWER, "share": 0.5}, {"geoid": MACHIAS, "share": 1.0}],
+                },
+            ],
+        }
+    }
+
+    result = deserts(
+        store,
+        municipalities=municipalities,
+        population={"estimate": "test", "population": people},
+        districts=districts,
+    )
+    house = result["district_values"]["house"]
+    # Bangor is a civic desert; Machias, with its one civic story, is not.
+    assert house["H001"] == round(100 * 32_000 / 34_000, 1)
+    # Portland can't be told, so H002 is judged on its half of Brewer alone,
+    # and H003, all Portland, is not shaded at all.
+    assert house["H002"] == 100.0
+    assert "H003" not in house
+    # Half of Brewer's 9,600 residents against all 2,000 of Machias.
+    assert result["district_values"]["senate"]["S001"] == round(100 * 4_800 / 6_800, 1)
+
+
 def test_a_short_window_is_provisional(
     store: NewsStore, municipalities: list[Municipality]
 ) -> None:

@@ -54,8 +54,8 @@ no_implicit_optional = true
 check_untyped_defs = true
 
 [[tool.mypy.overrides]]
-# Ships without type stubs. Add geopandas.*, shapely.*, and pyogrio.* back here
-# when the deterministic ETL connectors land; listing them before anything
-# imports them trips warn_unused_configs.
-module = ["geoalchemy2.*"]
+# Ships without type stubs. Add geopandas.* and pyogrio.* back here when the
+# deterministic ETL connectors land; listing them before anything imports them
+# trips warn_unused_configs. shapely is imported by src/geo/districts.py.
+module = ["geoalchemy2.*", "shapely.*"]
 ignore_missing_imports = true
