@@ -24,6 +24,7 @@ headlines and links back to the publisher.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -43,6 +44,11 @@ TextStatus = Literal["ok", "short", "robots", "http_error", "failed"]
 # headline, a dek and a sentence or two.
 MIN_ARTICLE_CHARS = 600
 
+# lxml (under trafilatura) can free memory it never allocated when two threads
+# parse HTML at once; the daily run died that way on 2026-11-17. Pages are
+# parsed one at a time, which costs little next to the downloads.
+PARSE_LOCK = threading.Lock()
+
 
 @dataclass(frozen=True)
 class FetchResult:
@@ -61,14 +67,15 @@ def extract_text(html: str, url: str | None = None) -> str | None:
     """The article body of a page, or None if nothing article-like was found."""
     import trafilatura
 
-    return trafilatura.extract(
-        html,
-        url=url,
-        include_comments=False,
-        include_tables=False,
-        favor_precision=True,
-        deduplicate=True,
-    )
+    with PARSE_LOCK:
+        return trafilatura.extract(
+            html,
+            url=url,
+            include_comments=False,
+            include_tables=False,
+            favor_precision=True,
+            deduplicate=True,
+        )
 
 
 def classify(text: str | None) -> TextStatus:
