@@ -3,7 +3,8 @@
 Three tables that join on ``story_id`` (the dedup group id), so they load
 straight into Excel, R or pandas, and one summary:
 
-    stories.csv        one row per distinct story: topics, scope, places
+    stories.csv        one row per distinct story: topics, scope, places and
+                       the legislative districts those places are in
     story_places.csv   one row per story and place it was tagged to
     story_copies.csv   one row per outlet copy Media Cloud returned
     outlet_topics.csv  the Network tab's topic matrix: each outlet's stories
@@ -26,8 +27,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from src.geo import districts as legislative
 from src.geo.gazetteer import MAINE_COUNTIES
 from src.geo.schemas import Municipality
+from src.geo.store import GeoStore
 from src.news.outlets import outlet_for
 from src.news.store import NewsStore
 from src.prompts.topic_prompts import TOPICS
@@ -53,6 +56,8 @@ STORY_COLUMNS = [
     "mentioned_places",
     "mentioned_geoids",
     "counties",
+    "house_districts",
+    "senate_districts",
     "unresolved_places",
     "geotag_status",
     "topic_status",
@@ -64,6 +69,8 @@ PLACE_COLUMNS = [
     "place",
     "place_type",
     "county",
+    "house_districts",
+    "senate_districts",
     "role",
     "name_as_written",
     "evidence",
@@ -91,6 +98,31 @@ COPY_COLUMNS = [
 
 def _join(values: list[str]) -> str:
     return "; ".join(values)
+
+
+def numbers(values: list[int]) -> str:
+    """District numbers as a CSV cell: "113; 114"."""
+    return _join([str(value) for value in values])
+
+
+def district_finder(
+    districts: dict[str, Any] | None,
+) -> Callable[[list[str]], dict[str, list[int]]]:
+    """A lookup of the House and Senate district numbers for a set of GEOIDs.
+
+    Towns only: a county is not inside one district. A town split between
+    districts gives all of them, so the numbers are every district the places
+    reach, not one seat each.
+    """
+    by_town = legislative.district_numbers(districts)
+
+    def find(geoids: list[str]) -> dict[str, list[int]]:
+        return {
+            chamber: sorted({n for geoid in geoids for n in by_town[chamber].get(geoid, [])})
+            for chamber in legislative.CHAMBERS
+        }
+
+    return find
 
 
 def _write(path: Path, columns: list[str], rows: list[dict[str, Any]]) -> None:
@@ -121,11 +153,17 @@ def place_namer(municipalities: list[Municipality]) -> Callable[[str], tuple[str
 
 
 def export_csv(
-    store: NewsStore, out_dir: Path, municipalities: list[Municipality]
+    store: NewsStore,
+    out_dir: Path,
+    municipalities: list[Municipality],
+    districts: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """Write the three tables to ``out_dir``; return row counts by file name."""
     out_dir.mkdir(parents=True, exist_ok=True)
     place_of = place_namer(municipalities)
+    districts_of = district_finder(
+        districts if districts is not None else GeoStore().read_districts()
+    )
 
     groups = sorted(store.groups(), key=lambda g: (g["canonical"]["published_at"], g["group_id"]))
     runs = store.geotag_runs()
@@ -159,6 +197,7 @@ def export_csv(
             by_role[tag["role"]].append((name, tag["geoid"]))
             if county and county not in counties:
                 counties.append(county)
+            seats = districts_of([tag["geoid"]])
             place_rows.append(
                 {
                     "story_id": group_id,
@@ -166,6 +205,8 @@ def export_csv(
                     "place": name,
                     "place_type": kind,
                     "county": county,
+                    "house_districts": numbers(seats["house"]),
+                    "senate_districts": numbers(seats["senate"]),
                     "role": tag["role"],
                     "name_as_written": tag["name"],
                     "evidence": tag["evidence"] or "",
@@ -177,6 +218,8 @@ def export_csv(
             )
 
         unresolved = json.loads(run["unresolved"] or "[]") if run else []
+        # Every district any of its places is in, primary or mentioned.
+        seats = districts_of([tag["geoid"] for tag in tags])
         story_rows.append(
             {
                 "story_id": group_id,
@@ -196,6 +239,8 @@ def export_csv(
                 "mentioned_places": _join([name for name, _ in by_role["mentioned"]]),
                 "mentioned_geoids": _join([geoid for _, geoid in by_role["mentioned"]]),
                 "counties": _join(counties),
+                "house_districts": numbers(seats["house"]),
+                "senate_districts": numbers(seats["senate"]),
                 "unresolved_places": _join(
                     [
                         entry.get("name", "")

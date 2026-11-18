@@ -387,6 +387,18 @@ def districts_by_town(payload: dict[str, Any] | None) -> dict[Chamber, dict[str,
     return lookup
 
 
+def district_numbers(payload: dict[str, Any] | None) -> dict[Chamber, dict[str, list[int]]]:
+    """For each chamber, town GEOID to its district numbers, lowest first.
+
+    The form the exports use: "House district 113" is how the Legislature and
+    its voters name a seat, and a split town lists every district it is in.
+    """
+    return {
+        chamber: {town: sorted(int(d[1:]) for d in ids) for town, ids in towns.items()}
+        for chamber, towns in districts_by_town(payload).items()
+    }
+
+
 def district_ids(payload: dict[str, Any] | None) -> dict[Chamber, list[str]]:
     if not payload:
         return {chamber: [] for chamber in CHAMBERS}

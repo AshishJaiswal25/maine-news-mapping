@@ -828,7 +828,7 @@ def test_export_writes_joinable_tables_without_article_text(
             "fetched_at": "now",
         }
     )
-    counts = export_csv(store, tmp_path, municipalities)
+    counts = export_csv(store, tmp_path, municipalities, districts=DISTRICTS)
     # The seeded stories have no topics yet, so the topic summary has no rows.
     assert counts == {
         "stories.csv": 2,
@@ -845,7 +845,14 @@ def test_export_writes_joinable_tables_without_article_text(
     syndicated = next(row for row in stories.values() if row["copies"] == "2")
     assert syndicated["primary_places"] == "Bangor city; Brewer city"
     assert syndicated["counties"] == "Penobscot County"
+    # Bangor is in House 1; Brewer is split between 1 and 2; both in Senate 1.
+    assert (syndicated["house_districts"], syndicated["senate_districts"]) == ("1; 2", "1")
     assert syndicated["topic_status"] == "not_classified"
+
+    with (tmp_path / "story_places.csv").open(encoding="utf-8-sig") as handle:
+        places = {row["place"]: row for row in csv.DictReader(handle)}
+    assert places["Bangor city"]["house_districts"] == "1"
+    assert places["Brewer city"]["house_districts"] == "1; 2"
     assert stories["3"]["geotag_status"] == "not_tagged"
 
     with (tmp_path / "story_copies.csv").open(encoding="utf-8-sig") as handle:
@@ -888,7 +895,9 @@ def test_archive_keeps_each_day_with_its_text_and_days_the_window_left(
     }
     (out / "articles" / "2026-09-01.jsonl").write_text(json.dumps(kept) + "\n", encoding="utf-8")
 
-    totals = write_archive(store, out, municipalities, today=dt.date(2026, 10, 6))
+    totals = write_archive(
+        store, out, municipalities, today=dt.date(2026, 10, 6), districts=DISTRICTS
+    )
     assert sorted(p.name for p in (out / "articles").iterdir()) == [
         "2026-09-01.jsonl",
         "2026-10-01.jsonl",
@@ -903,6 +912,8 @@ def test_archive_keeps_each_day_with_its_text_and_days_the_window_left(
     assert copy["text"] is None and copy["text_status"] == "not_fetched"
     assert first["story_id"] == copy["story_id"] and first["scope"] == "regional"
     assert [p["name"] for p in first["places"]] == ["Bangor city", "Brewer city"]
+    assert [p["house_districts"] for p in first["places"]] == [[1], [1, 2]]
+    assert (first["house_districts"], first["senate_districts"]) == ([1, 2], [1])
 
     # The spreadsheet rows carry no text, the kept day included.
     sheets = {p.name: p.read_text(encoding="utf-8-sig") for p in (out / "metadata").iterdir()}
@@ -910,6 +921,10 @@ def test_archive_keeps_each_day_with_its_text_and_days_the_window_left(
     assert all("agreed on Tuesday" not in sheet for sheet in sheets.values())
     rows = list(csv.DictReader(sheets["2026-10.csv"].splitlines()))
     assert rows[0]["primary_places"] == "Bangor city; Brewer city"
+    assert (rows[0]["house_districts"], rows[0]["senate_districts"]) == ("1; 2", "1")
+    # The kept day was written before districts existed, and says none.
+    kept_row = next(csv.DictReader(sheets["2026-09.csv"].splitlines()))
+    assert kept_row["house_districts"] == ""
     assert "| Articles | 5 |" in (out / "README.md").read_text(encoding="utf-8")
 
 

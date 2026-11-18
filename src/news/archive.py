@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from src.geo.schemas import Municipality
-from src.news.export import TOPIC_LABEL, place_namer
+from src.geo.store import GeoStore
+from src.news.export import TOPIC_LABEL, district_finder, numbers, place_namer
 from src.news.outlets import outlet_for
 from src.news.store import NewsStore
 from src.utils.config import settings
@@ -52,14 +53,27 @@ CSV_COLUMNS = [
     "primary_places",
     "mentioned_places",
     "counties",
+    "house_districts",
+    "senate_districts",
     "text_status",
     "text_chars",
 ]
 
 
-def article_rows(store: NewsStore, municipalities: list[Municipality]) -> list[dict[str, Any]]:
-    """One record per outlet copy in the window, text included."""
+def article_rows(
+    store: NewsStore,
+    municipalities: list[Municipality],
+    districts: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """One record per outlet copy in the window, text included.
+
+    Each town carries the House and Senate districts it is in (several, for a
+    split town), and the record the districts all its places reach.
+    """
     place_of = place_namer(municipalities)
+    districts_of = district_finder(
+        districts if districts is not None else GeoStore().read_districts()
+    )
     runs = store.geotag_runs()
     topic_runs = store.topic_runs()
     topics = store.story_topics()
@@ -80,6 +94,7 @@ def article_rows(store: NewsStore, municipalities: list[Municipality]) -> list[d
             key=lambda t: (t["role"] != "primary", place_of(t["geoid"])[0]),
         ):
             name, kind, county = place_of(tag["geoid"])
+            seats = districts_of([tag["geoid"]])
             places.append(
                 {
                     "geoid": tag["geoid"],
@@ -87,8 +102,11 @@ def article_rows(store: NewsStore, municipalities: list[Municipality]) -> list[d
                     "type": kind,
                     "county": county,
                     "role": tag["role"],
+                    "house_districts": seats["house"],
+                    "senate_districts": seats["senate"],
                 }
             )
+        story_seats = districts_of([place["geoid"] for place in places])
 
         for member in group["members"]:
             outlet = outlet_for(member["domain"])
@@ -108,6 +126,8 @@ def article_rows(store: NewsStore, municipalities: list[Municipality]) -> list[d
                     "language": member["language"],
                     "scope": run["scope"] if run else None,
                     "places": places,
+                    "house_districts": story_seats["house"],
+                    "senate_districts": story_seats["senate"],
                     "main_topic": TOPIC_LABEL.get(topic["main"], topic["main"])
                     if topic["main"]
                     else None,
@@ -136,6 +156,9 @@ def _csv_row(row: dict[str, Any]) -> dict[str, Any]:
         primary_places="; ".join(by_role["primary"]),
         mentioned_places="; ".join(by_role["mentioned"]),
         counties="; ".join(counties),
+        # A day written before districts were added has none to give.
+        house_districts=numbers(row.get("house_districts") or []),
+        senate_districts=numbers(row.get("senate_districts") or []),
     )
     return flat
 
@@ -146,6 +169,7 @@ def write_archive(
     municipalities: list[Municipality],
     *,
     today: dt.date | None = None,
+    districts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write the window's days into ``out_dir`` and rebuild the CSVs and README.
 
@@ -155,7 +179,7 @@ def write_archive(
     days_dir.mkdir(parents=True, exist_ok=True)
 
     by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in article_rows(store, municipalities):
+    for row in article_rows(store, municipalities, districts):
         by_day[row["published_at"][:10]].append(row)
     for day, rows in by_day.items():
         rows.sort(key=lambda r: (r["published_at"], r["id"]))
