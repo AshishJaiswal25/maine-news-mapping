@@ -8,9 +8,12 @@
  * only the window's days. Both tabs share one range, so each box also follows
  * a change made in the other.
  *
- * A change is applied once the boxes have held still for a moment, so typing a
- * date does not fetch at every digit, and a box still being filled in, or a
- * range that does not read, leaves the views as they were.
+ * Nothing changes until the reader presses Apply, or Enter in a box. Applying
+ * as the boxes changed narrowed the map to "from Nov 3 on" while the reader
+ * was still on their way to the second date, which read as the wrong answer.
+ * Apply is lit only while the boxes hold a range that differs from the one
+ * shown; a box still being filled in, or a range that does not read, leaves it
+ * dark. "All days" clears at once, since there is nothing left to choose.
  */
 
 import { useEffect, useState } from "react";
@@ -26,8 +29,6 @@ interface Props {
   compact?: boolean;
 }
 
-const SETTLE_MS = 400;
-
 export function DateRange({ bounds, value, onChange, compact = false }: Props) {
   const [start, setStart] = useState(value.start ?? "");
   const [end, setEnd] = useState(value.end ?? "");
@@ -37,6 +38,8 @@ export function DateRange({ bounds, value, onChange, compact = false }: Props) {
   const reading = readPeriod(start, end, bounds);
   const filling = partial.start || partial.end;
   const next = filling ? null : reading.period;
+  // The boxes hold a range the views are not showing yet.
+  const pending = next !== null && (next.start !== value.start || next.end !== value.end);
 
   // A range set from the other tab's box, or cleared there: show it here.
   useEffect(() => {
@@ -47,12 +50,9 @@ export function DateRange({ bounds, value, onChange, compact = false }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value.start, value.end]);
 
-  useEffect(() => {
-    if (next === null || (next.start === value.start && next.end === value.end)) return;
-    const timer = setTimeout(() => onChange(next), SETTLE_MS);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [next?.start, next?.end, value.start, value.end]);
+  function apply() {
+    if (pending && next !== null) onChange(next);
+  }
 
   function clear() {
     setStart("");
@@ -78,12 +78,18 @@ export function DateRange({ bounds, value, onChange, compact = false }: Props) {
             setPartial((current) => ({ ...current, [bound]: day === "" && validity.badInput }));
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && next !== null) onChange(next);
+            if (event.key === "Enter") apply();
           }}
         />
       </label>
     );
   };
+
+  const applyButton = (
+    <button type="button" className="date-range-apply" onClick={apply} disabled={!pending}>
+      Apply
+    </button>
+  );
 
   const clearButton = (hasPeriod(value) || start || end) && (
     <button type="button" className="date-range-clear" onClick={clear}>
@@ -106,8 +112,10 @@ export function DateRange({ bounds, value, onChange, compact = false }: Props) {
       <div className="date-range-fields">
         {field("start")}
         {field("end")}
+        {compact && applyButton}
         {compact && clearButton}
       </div>
+      {!compact && <div className="date-range-actions">{applyButton}</div>}
       {!filling && reading.error && (
         <p className="date-range-error" role="status">
           {reading.error}

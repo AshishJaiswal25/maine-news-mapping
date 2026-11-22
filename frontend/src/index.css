@@ -744,6 +744,34 @@ body {
   border-color: #6da7ec;
   box-shadow: 0 0 0 3px rgba(109, 167, 236, 0.28);
 }
+.date-range-actions {
+  margin-top: 7px;
+}
+/* Lit only while the boxes hold a range the map is not showing yet. */
+.date-range-apply {
+  width: 100%;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: #1c5cab;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.date-range-apply:hover:not(:disabled) {
+  background: #174d90;
+}
+.date-range-apply:disabled {
+  background: #eef3fa;
+  color: #9aa6b8;
+  cursor: default;
+}
+.date-range-apply:focus-visible {
+  outline: 2px solid #6da7ec;
+  outline-offset: 2px;
+}
 .date-range-error {
   margin: 6px 0 0;
   color: #a8380f;
@@ -757,13 +785,16 @@ body {
   background: none;
   box-shadow: none;
 }
+/* A box never shrinks past a whole date; Apply and "All days" wrap to a
+   second line instead when the toolbar is narrow. */
 .date-range.is-compact .date-range-fields {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
 }
 .date-range.is-compact .date-range-fields label {
-  flex: 1 1 0;
+  flex: 1 1 150px;
   flex-direction: row;
   align-items: center;
   gap: 5px;
@@ -774,6 +805,11 @@ body {
 }
 .date-range.is-compact.is-set .date-range-fields input {
   border-color: #6da7ec;
+}
+.date-range.is-compact .date-range-apply {
+  flex: none;
+  width: auto;
+  padding: 0 12px;
 }
 .date-range.is-compact .date-range-clear {
   flex: none;
