@@ -24,13 +24,25 @@ from collections import Counter, defaultdict
 from typing import Any, Literal
 
 from src.geo import Gazetteer, GeoStore
+from src.geo import districts as legislative
 from src.geo.gazetteer import COUNTY_NAME_TO_FIPS, MAINE_COUNTIES, display_names, normalize
 from src.geo.schemas import Municipality
+from src.news import compare
 from src.news import query as news_query
+from src.news.compare import Part, Region
 from src.news.store import DEFAULT_NEWS_DB, NewsStore
 from src.prompts.topic_prompts import TOPICS
 from src.query.fetches import MAX_ROWS
-from src.query.schemas import MapLayer, MapLegend, MapRenderer, MapSpec
+from src.query.schemas import (
+    CompareChart,
+    CompareRegion,
+    Comparison,
+    MapLayer,
+    MapLegend,
+    MapRegion,
+    MapRenderer,
+    MapSpec,
+)
 from src.utils.config import MAINE_STATE_FIPS, settings
 
 Rows = list[dict[str, Any]]
@@ -152,7 +164,21 @@ def place_focus(arguments_list: list[dict[str, Any]]) -> list[str]:
     """
     focus: list[str] = []
     gazetteer: Gazetteer | None = None
+    districts: dict[str, Any] | None = None
     for arguments in arguments_list:
+        # A comparison names its places inside its regions; all of Maine is
+        # left out, so the map frames the places rather than the state.
+        for region in arguments.get("regions") or []:
+            names = region.get("places") if isinstance(region, dict) else None
+            for name in names or []:
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                gazetteer = gazetteer or Gazetteer(_municipalities())
+                if districts is None:
+                    districts = GeoStore().read_districts() or {}
+                part, _ = resolve_region_part(gazetteer, name, districts)
+                if part and part.geoid and part.geoid not in focus:
+                    focus.append(part.geoid)
         for key in (*_TOWN_ARGUMENTS, *_COUNTY_ARGUMENTS):
             name = arguments.get(key)
             if not isinstance(name, str) or not name.strip():
@@ -179,10 +205,18 @@ def focus_places(arguments_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return []
     munis = _municipalities()
     names = display_names(munis)
+    districts = GeoStore().read_districts()
+    for chamber in legislative.CHAMBERS:
+        for row in (districts or {}).get("chambers", {}).get(chamber, []):
+            names[row["id"]] = row["name"]
     counts: dict[str, int] = {}
     try:
-        cov = news_query.coverage(open_news_store(), "about", municipalities=munis)
+        cov = news_query.coverage(
+            open_news_store(), "about", municipalities=munis, districts=districts
+        )
         counts = {**cov["town_values"], **cov["county_values"]}
+        for chamber_values in cov["district_values"].values():
+            counts |= chamber_values
     except NewsUnavailableError:
         pass
     return [
@@ -703,3 +737,315 @@ def news_desert_status(
         + f". {rule}.{provisional} {deserts.CAVEAT}"
     )
     return rows, note, None
+
+
+# --- comparisons ---------------------------------------------------------------
+
+# Names that mean the whole state, for a place compared against all of Maine.
+_STATE_NAMES = frozenset(
+    {"maine", "all of maine", "the state", "statewide", "state of maine", "the whole state"}
+)
+_DISTRICT_NAME = re.compile(
+    r"^(?:maine\s+)?(?P<chamber>house|senate|hd|sd|h|s)\.?\s*(?:district|dist\.?)?\s*"
+    r"(?:no\.?|number|#)?\s*(?P<number>\d{1,3})$",
+    re.I,
+)
+# Everywhere in Maine outside the comparison's other places.
+_REST_NAMES = frozenset(
+    {
+        "rest of maine",
+        "the rest of maine",
+        "rest of the state",
+        "the rest of the state",
+        "everywhere else",
+        "everywhere else in maine",
+        "elsewhere in maine",
+    }
+)
+_BARE_DISTRICT = re.compile(r"^(?:district|dist\.?)\s*(?:no\.?|number|#)?\s*\d{1,3}$", re.I)
+
+CompareFetchResult = tuple[Rows, str | None, MapSpec | None, Comparison | None]
+
+
+def resolve_region_part(
+    gazetteer: Gazetteer, name: str, districts: dict[str, Any] | None
+) -> tuple[Part | None, str | None]:
+    """(part, note) for a town, county, House or Senate district, or all of Maine."""
+    raw = name.strip()
+    lowered = re.sub(r"\s+", " ", raw.lower())
+    if lowered in _STATE_NAMES:
+        return Part(None, "All of Maine", "state"), None
+    if lowered in _REST_NAMES:
+        return Part(None, "Rest of Maine", "rest"), None
+    match = _DISTRICT_NAME.match(lowered)
+    if match:
+        chamber: Literal["house", "senate"] = "house" if match["chamber"][0] == "h" else "senate"
+        rows = {row["id"]: row for row in (districts or {}).get("chambers", {}).get(chamber, [])}
+        if not rows:
+            return None, "Legislative districts have not been loaded on this machine."
+        district = legislative.district_id(chamber, int(match["number"]))
+        if district not in rows:
+            return None, (
+                f"There is no {chamber.title()} District {int(match['number'])}: the "
+                f"{chamber.title()} has {len(rows)} districts."
+            )
+        return Part(district, rows[district]["name"], chamber), None
+    if _BARE_DISTRICT.match(lowered):
+        return None, f"{raw!r} could be a House or a Senate district; say which."
+    geoid, shown, note = resolve_place(gazetteer, raw)
+    if geoid is None:
+        return None, note
+    return Part(geoid, shown, "county" if len(geoid) == 5 else "town"), None
+
+
+def _comparison_regions(
+    regions: list[dict[str, Any]], gazetteer: Gazetteer, districts: dict[str, Any] | None
+) -> tuple[list[Region], list[str]]:
+    """The regions a question named, keyed in its order, and what could not be read.
+
+    Keys run r1 to r4 so a region keeps its colour wherever it is drawn. All of
+    Maine, or the rest of it, is the baseline, keyed "maine", and is never one
+    of the numbered colours.
+    """
+    built: list[Region] = []
+    problems: list[str] = []
+    number = 0
+    for index, region in enumerate(regions, 1):
+        names = [n for n in region.get("places") or [] if isinstance(n, str) and n.strip()]
+        if not names:
+            problems.append(f"Region {index} names no place.")
+            continue
+        if len(names) > compare.MAX_PARTS:
+            problems.append(f"Region {index} has more than {compare.MAX_PARTS} places.")
+            continue
+        parts: list[Part] = []
+        for name in names:
+            part, why = resolve_region_part(gazetteer, name, districts)
+            if part is None:
+                problems.append(why or f"Could not read {name!r}.")
+            elif part not in parts:
+                parts.append(part)
+        if not parts:
+            continue
+        label = (region.get("name") or "").strip()
+        baseline = next((part for part in parts if part.kind in ("state", "rest")), None)
+        if baseline is not None:
+            built.append(Region("maine", label or baseline.name, (baseline,)))
+            continue
+        number += 1
+        if not label:
+            label = parts[0].name if len(parts) == 1 else " + ".join(p.name for p in parts)
+        built.append(Region(f"r{number}", label, tuple(parts)))
+    if sum(region.key == "maine" for region in built) > 1:
+        problems.append("All of Maine, or the rest of it, can be one region only once.")
+    return built, problems
+
+
+def _joined(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _region_map(
+    regions: list[Region],
+    title: str,
+    municipalities: list[Municipality],
+    districts: dict[str, Any] | None,
+) -> MapSpec | None:
+    """One map, each region in its own colour; None when nothing can be drawn.
+
+    The most specific part wins a town: a town compared with its own county
+    keeps its own colour, and the county takes the towns around it.
+    """
+    towns: dict[str, str] = {}
+    counties: dict[str, str] = {}
+    by_chamber: dict[Literal["house", "senate"], dict[str, str]] = {"house": {}, "senate": {}}
+    for kinds in (("town",), ("house", "senate"), ("county",)):
+        for region in regions:
+            for part in region.parts:
+                if part.kind not in kinds or part.geoid is None:
+                    continue
+                if part.kind == "county":
+                    counties.setdefault(part.geoid, region.key)
+                elif part.kind in ("house", "senate"):
+                    by_chamber["house" if part.kind == "house" else "senate"].setdefault(
+                        part.geoid, region.key
+                    )
+                for geoid in compare.town_weights(part, municipalities, districts):
+                    towns.setdefault(geoid, region.key)
+    if not towns:
+        return None
+
+    units = {
+        part.kind
+        for region in regions
+        for part in region.parts
+        if part.kind not in ("state", "rest")
+    }
+    level: Literal["town", "county", "house", "senate"] = "town"
+    if units == {"county"}:
+        level = "county"
+    elif units == {"house"}:
+        level = "house"
+    elif units == {"senate"}:
+        level = "senate"
+
+    drawn = [region for region in regions if region.key != "maine"]
+    return MapSpec(
+        status="ready",
+        kind="choropleth",
+        title=title,
+        layer=MapLayer(
+            mode="value_join",
+            categories=towns,
+            county_categories=counties or None,
+            district_categories={c: ids for c, ids in by_chamber.items() if ids} or None,
+        ),
+        renderer=MapRenderer(type="regions"),
+        legend=MapLegend(title=title, complete=True),
+        regions=[MapRegion(key=region.key, name=region.name) for region in drawn],
+        level=level,
+    )
+
+
+def _change_text(change: dict[str, Any]) -> str:
+    if change["status"] == "too_short":
+        return "not enough full weeks to compare"
+    weeks = change["weeks"]
+    if change["status"] == "too_few":
+        return f"too few stories to call ({change['recent']} in the last {weeks} full weeks)"
+    head = (
+        f"{change['recent']} in the last {weeks} full weeks, "
+        f"{change['before']} in the {weeks} before"
+    )
+    if change["steady"]:
+        return head + ": about the same"
+    if change["percent"] is None:
+        return head
+    return head + f": {abs(change['percent'])}% {'more' if change['percent'] > 0 else 'fewer'}"
+
+
+def news_compare_places(
+    store: NewsStore,
+    *,
+    regions: list[dict[str, Any]],
+    topic: str | None = None,
+    include_mentions: bool = False,
+) -> CompareFetchResult:
+    """Two to four places, or groups of places, side by side, with a map and charts."""
+    topic_id, note = resolve_topic(topic)
+    if note:
+        return [], note, None, None
+    if not 2 <= len(regions) <= compare.MAX_REGIONS:
+        wrong = f"Compare two to {compare.MAX_REGIONS} regions; {len(regions)} were given."
+        return [], wrong, None, None
+
+    munis = _municipalities()
+    gazetteer = Gazetteer(munis)
+    districts = GeoStore().read_districts()
+    built, problems = _comparison_regions(regions, gazetteer, districts)
+    if problems:
+        return [], " ".join(problems) + " Nothing was compared.", None, None
+    if len(built) < 2:
+        return [], "Fewer than two regions could be read, so nothing was compared.", None, None
+
+    result = compare.compare(
+        store,
+        built,
+        topic=topic_id,
+        include_mentioned=include_mentions,
+        municipalities=munis,
+        districts=districts,
+    )
+    names = [region.name for region in built]
+    topic_label = TOPIC_BY_ID[topic_id].label if topic_id else None
+    window = _window_label(store)
+
+    rows: Rows = []
+    for entry in result["regions"]:
+        region: Region = entry["region"]
+        stories = entry["stories"]
+        row: dict[str, Any] = {"place": region.name, "kind": compare.KIND_LABEL[region.kind]}
+        if region.kind == "group":
+            row["made_of"] = ", ".join(part.name for part in region.parts)
+        row |= {
+            "population": entry["population"],
+            "stories": stories,
+            f"per_{compare.PER_RESIDENTS // 1000}k_residents": entry["per_residents"],
+            "outlets": len(entry["outlets"]),
+            "main_outlets": ", ".join(f"{d} {n}" for d, n in entry["outlets"].most_common(3)),
+        }
+        if topic_id is None:
+            row["main_topics"] = ", ".join(
+                f"{TOPIC_BY_ID[t].short} {round(100 * n / stories)}%"
+                for t, n in entry["topics"].most_common(4)
+                if t in TOPIC_BY_ID
+            )
+            row["civic_stories"] = entry["civic"]
+        row["published_by_outlets_based_here"] = entry["published_here"]
+        if entry["category"]:
+            row["desert_map"] = compare.CATEGORY_LABEL[entry["category"]]
+        else:
+            share = compare.desert_share(entry)
+            row["desert_map"] = (
+                f"{share:g}% of residents in a desert" if share is not None else None
+            )
+        row["recent_weeks"] = _change_text(entry["change"])
+        rows.append(row)
+
+    weekly = next((c for c in result["charts"] if c["id"] == "weekly"), None)
+    parts = [
+        f"Comparing {_joined(names)} {window}: stories mainly about each place"
+        + (", passing mentions included" if include_mentions else "")
+        + (f", main topic {topic_label}" if topic_label else "")
+        + "."
+    ]
+    if result["shared_stories"] is not None:
+        parts.append(f"{result['shared_stories']} of those stories were about both.")
+    else:
+        parts.append("A story about more than one of these places counts for each.")
+    if weekly:
+        first, last = weekly["categories"][0], weekly["category_ids"][-1]
+        per_week = "; ".join(
+            f"{entry['region'].name} "
+            + ", ".join(str(week["stories"]) for week in entry["weeks"] if not week["partial"])
+            for entry in result["regions"]
+        )
+        parts.append(f"Stories a week, full weeks {first} to {last}: {per_week}.")
+        if weekly["unit"] != "stories":
+            parts.append(
+                "The weekly chart is per 10,000 residents, since these places differ "
+                "too much in size for their counts to share a scale."
+            )
+    if any(part.kind in ("house", "senate") for region in built for part in region.parts):
+        parts.append(
+            "A district holds the stories about each of its towns, so a story about a "
+            "split town counts in each of its districts, and its per-resident figure is "
+            "taken over those whole towns."
+        )
+    parts.append(
+        "Desert figures follow the desert map's rule over the whole window"
+        + (", whatever the topic" if topic_id else "")
+        + f"; residents are {result['population_source'] or 'not loaded'}."
+    )
+    note = " ".join(parts)
+
+    title = f"{_joined(names)}" + (f": {topic_label}" if topic_label else "")
+    spec = _region_map(built, title, munis, districts)
+    comparison = Comparison(
+        title=title,
+        window=_window_title(store),
+        topic=topic_label,
+        regions=[
+            CompareRegion(
+                key=entry["region"].key,
+                name=entry["region"].name,
+                kind=entry["region"].kind,
+                parts=[part.name for part in entry["region"].parts],
+                population=entry["population"],
+                stories=entry["stories"],
+            )
+            for entry in result["regions"]
+        ],
+        charts=[CompareChart.model_validate(chart) for chart in result["charts"]],
+    )
+    return rows, note, spec, comparison

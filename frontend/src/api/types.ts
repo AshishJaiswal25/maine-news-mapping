@@ -48,11 +48,15 @@ export interface MapLayer {
   district_values?: Partial<Record<Chamber, Record<string, number>>> | null;
   /** GEOID to category id, for a categorical map such as the desert view. */
   categories?: Record<string, string> | null;
+  /** A comparison's counties, county GEOID to region key. */
+  county_categories?: Record<string, string> | null;
+  /** A comparison's districts, per chamber, district id to region key. */
+  district_categories?: Partial<Record<Chamber, Record<string, string>>> | null;
   geojson: unknown | null;
 }
 
 export interface MapRenderer {
-  type: "class_breaks" | "heatmap" | "graduated_symbol" | "simple" | "categories";
+  type: "class_breaks" | "heatmap" | "graduated_symbol" | "simple" | "categories" | "regions";
   field: string | null;
   breaks: number[];
   /** "quiet" draws a measured zero in neutral grey rather than alarm red. */
@@ -88,6 +92,10 @@ export interface MapSpec {
     district_entries?: { label: string; swatch: string; hatched: boolean }[];
   };
   popup: { title_field: string | null; fields: string[] };
+  /** A comparison's regions, in the order the question named them. */
+  regions?: { key: string; name: string }[];
+  /** The unit the map switches to for this answer: counties for counties, and so on. */
+  level?: MapLevel | null;
   label_field: string | null;
   value_field: string | null;
   caption: string | null;
@@ -100,6 +108,46 @@ export interface FocusPlace {
   stories: number | null;
 }
 
+export type ChartId = "stories" | "per_resident" | "topics" | "weekly" | "deserts" | "outlets";
+
+/** One region of a comparison: a place, or a named group of places. */
+export interface CompareRegion {
+  /** "r1" to "r4" in the order named, which fixes its colour; "maine" for the state or its rest. */
+  key: string;
+  name: string;
+  kind: "town" | "county" | "house" | "senate" | "state" | "rest" | "group";
+  parts: string[];
+  population: number | null;
+  stories: number;
+}
+
+/**
+ * One chart, built from counts on the server. "bars": one value per region.
+ * "grouped" and "stacked": one per category. "lines": one per week, the
+ * categories being each week's Monday and the ids its Sunday.
+ */
+export interface CompareChart {
+  id: ChartId;
+  title: string;
+  form: "bars" | "grouped" | "lines" | "stacked";
+  unit: string;
+  categories: string[];
+  category_ids: string[];
+  series: { region: string; values: (number | null)[] }[];
+  note: string | null;
+}
+
+export interface Comparison {
+  title: string;
+  window: string;
+  topic: string | null;
+  regions: CompareRegion[];
+  /** Every chart the numbers support. */
+  charts: CompareChart[];
+  /** The ones the answer leads with, in order; the rest sit behind "More charts". */
+  shown: ChartId[];
+}
+
 export interface Answer {
   text: string;
   fetches: FetchRecord[];
@@ -108,6 +156,8 @@ export interface Answer {
   map_spec: MapSpec;
   /** The places the answer's fetches were scoped to; empty for a statewide question. */
   focus?: FocusPlace[];
+  /** Set when the answer compares regions. */
+  comparison?: Comparison | null;
   unanswerable_reason: string | null;
 }
 

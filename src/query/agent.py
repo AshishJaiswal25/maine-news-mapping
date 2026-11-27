@@ -22,8 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.agent import executor
 from src.models.llm_client import UsageTracker, build_chat_model
+from src.news.compare import DEFAULT_CHARTS
 from src.query import fetches, news_fetches
-from src.query.schemas import Answer, FetchRecord, MapSpec, SurveyNote
+from src.query.schemas import Answer, ChartId, Comparison, FetchRecord, MapSpec, SurveyNote
 from src.query.store import QueryStore, build_query_store
 from src.utils.config import Effort
 from src.utils.logger import get_logger
@@ -118,6 +119,39 @@ cannot see the place's local papers. State the rule in a phrase, say it \
 measures Media Cloud's index, and when the note says the window is provisional, \
 say so. Never call a "can't tell" place a desert, and never treat unorganized \
 territories or tribal nations as deserts: they are reported separately.
+
+COMPARING PLACES
+
+When a question sets two to four places side by side - "what is the difference \
+between Bangor and Lewiston", "how does Washington County compare with \
+Aroostook", "House District 7 against District 24", "Portland against the rest \
+of the state" - call news_compare_places once, with every region in it, in the \
+order the person named them. It draws them on the map in their own colours and \
+returns the charts; do not call other fetches for the same numbers.
+
+A region is one place or a named group of places. Read what the person means:
+
+  - A town, county or district is one place: ["Bangor"], ["Washington County"], \
+["House District 7"], ["Senate District 30"].
+  - The whole state as a baseline is ["Maine"]. "The rest of Maine" - \
+everywhere except the other places - is ["rest of Maine"]; use it for "X \
+versus the rest of the state", and never work it out by subtracting.
+  - An area that is not one unit - "the Midcoast", "Downeast", "northern Maine", \
+"the Bangor area" - is a group: give it the person's name for it and the \
+counties or towns you take it to mean, and say in the answer which ones you \
+used, since there is no official boundary. If you cannot tell what an area \
+covers, ask rather than guess.
+  - "Hancock" alone is the town; say "Hancock County" for the county. A bare \
+"District 7" needs House or Senate: ask.
+
+Then pick the charts that answer the question, most telling first, in \
+`charts`: stories (how many stories), per_resident (the same for the \
+population, which is fairer between places of very different size), topics \
+(what the stories were about), weekly (stories a week), deserts (residents by \
+desert category, for counties, districts and groups), outlets (how many \
+outlets wrote about each). Two to four is plenty. Lead the prose with the \
+difference that matters, with its numbers, and say when places differ so much \
+in size that per-resident figures are the fair comparison.
 
 STYLE
 
@@ -274,6 +308,34 @@ class _NewsDesertArgs(BaseModel):
     limit: int = Field(default=40, ge=1, le=200)
 
 
+class _CompareRegionArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(
+        default=None,
+        description="What to call a group, e.g. 'Midcoast'. Omit for a single place.",
+    )
+    places: list[str] = Field(
+        min_length=1,
+        max_length=16,
+        description=(
+            "The places it is made of: towns, counties ('Knox County'), districts "
+            "('House District 7', 'Senate District 30'), ['Maine'] for the whole state, "
+            "or ['rest of Maine'] for everywhere outside the other regions."
+        ),
+    )
+
+
+class _NewsCompareArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    regions: list[_CompareRegionArgs] = Field(
+        min_length=2, max_length=4, description="Two to four regions, in the order named."
+    )
+    topic: str | None = Field(default=None, description=_TOPIC_FIELD)
+    include_mentions: bool = Field(
+        default=False, description="Also count stories that only mention a place in passing."
+    )
+
+
 # Escape sequences the model sometimes emits as literal characters inside a
 # JSON string value, which then survive into the rendered answer as a visible
 # "\n" or "—". Intermittent, so it cannot be left to chance.
@@ -306,6 +368,11 @@ def _decode_stray_escapes(text: str) -> str:
     return _LITERAL_WHITESPACE_ESCAPE.sub(lambda m: _WHITESPACE_CHARS[m.group(1)], text)
 
 
+def _plain(value: Any) -> Any:
+    """A model argument as plain data."""
+    return value.model_dump(exclude_none=True) if isinstance(value, BaseModel) else value
+
+
 class _ModelAnswer(BaseModel):
     """What the model is allowed to produce.
 
@@ -320,6 +387,14 @@ class _ModelAnswer(BaseModel):
     suggested_visual: Literal["none", "table", "bar"] = "table"
     visual_label_field: str | None = None
     visual_value_field: str | None = None
+    charts: list[ChartId] = Field(
+        default_factory=list,
+        max_length=4,
+        description=(
+            "For a comparison only: which of its charts to show, most telling first. "
+            "stories, per_resident, topics, weekly, deserts, outlets."
+        ),
+    )
 
     @field_validator("text", "unanswerable_reason")
     @classmethod
@@ -344,10 +419,45 @@ class QueryAgent:
         self.model = build_chat_model(effort=Effort.MEDIUM, max_tokens=4096)
 
     def _build_tools(
-        self, recorder: list[FetchRecord], maps: list[MapSpec] | None = None
+        self,
+        recorder: list[FetchRecord],
+        maps: list[MapSpec] | None = None,
+        comparisons: list[Comparison] | None = None,
     ) -> list[StructuredTool]:
         """Wrap each fetch as a tool that records its own invocation."""
         drawn = maps if maps is not None else []
+        compared = comparisons if comparisons is not None else []
+
+        def compare_places(**kwargs: Any) -> dict[str, Any]:
+            # Nested arguments arrive as models; the record keeps plain data,
+            # so it serializes and the place chips can read the regions.
+            arguments: dict[str, Any] = {
+                key: [_plain(item) for item in value] if isinstance(value, list) else value
+                for key, value in kwargs.items()
+            }
+            try:
+                rows, note, spec, comparison = news_fetches.news_compare_places(
+                    news_fetches.open_news_store(),
+                    regions=arguments["regions"],
+                    topic=arguments.get("topic"),
+                    include_mentions=bool(arguments.get("include_mentions", False)),
+                )
+            except news_fetches.NewsUnavailableError as exc:
+                rows, note, spec, comparison = [], str(exc), None, None
+            recorder.append(
+                FetchRecord(
+                    fetch="news_compare_places",
+                    arguments=arguments,
+                    row_count=len(rows),
+                    note=note,
+                )
+            )
+            if spec is not None:
+                drawn.append(spec)
+            if comparison is not None:
+                compared.append(comparison)
+            log.info("query.fetch", fetch="news_compare_places", rows=len(rows), note=bool(note))
+            return {"rows": rows, "note": note}
 
         def wrap_news(
             name: str,
@@ -445,6 +555,18 @@ class QueryAgent:
                 "each; name one, optionally with a county, for the places in it.",
                 _NewsDesertArgs,
                 news_fetches.news_desert_status,
+            ),
+            StructuredTool.from_function(
+                func=compare_places,
+                name="news_compare_places",
+                description=(
+                    "Two to four places, or named groups of places, side by side over the "
+                    "news window: stories, stories per resident, outlets, topic mix, stories "
+                    "a week and the desert map's categories. Draws each region on the map in "
+                    "its own colour and returns charts. Use for any 'compare', 'difference "
+                    "between' or 'X versus Y' question about places."
+                ),
+                args_schema=_NewsCompareArgs,
             ),
             wrap(
                 "survey_status",
@@ -608,8 +730,18 @@ class QueryAgent:
         records: list[FetchRecord],
         rows: list[dict[str, Any]],
         maps: list[MapSpec] | None = None,
+        comparisons: list[Comparison] | None = None,
     ) -> Answer:
         """Combine model prose with code-derived facts."""
+        comparison: Comparison | None = None
+        if comparisons:
+            # The charts are the fetch's; the model only picks which lead.
+            comparison = comparisons[-1]
+            available = [chart.id for chart in comparison.charts]
+            shown = [c for c in dict.fromkeys(model_answer.charts) if c in available]
+            if not shown:
+                shown = [c for c in DEFAULT_CHARTS if c in available]
+            comparison = comparison.model_copy(update={"shown": shown})
         has_rows = bool(rows)
         if maps:
             # A measured map from a news fetch outranks any visual the model
@@ -636,6 +768,7 @@ class QueryAgent:
             survey_note=self._survey_note(records),
             map_spec=map_spec,
             focus=news_fetches.focus_places([record.arguments for record in records]),
+            comparison=comparison,
             unanswerable_reason=model_answer.unanswerable_reason,
         )
 
@@ -643,7 +776,8 @@ class QueryAgent:
         """Answer one question, grounded in fetched rows."""
         records: list[FetchRecord] = []
         maps: list[MapSpec] = []
-        tools = self._build_tools(records, maps)
+        comparisons: list[Comparison] = []
+        tools = self._build_tools(records, maps, comparisons)
 
         task = question
         if history:
@@ -680,7 +814,7 @@ class QueryAgent:
                 continue  # tool payloads are captured below via `records`
         rows = self._collect_rows(message_history)
 
-        answer = self._assemble(model_answer, records, rows, maps)
+        answer = self._assemble(model_answer, records, rows, maps, comparisons)
         log.info(
             "query.answered",
             question=question[:120],

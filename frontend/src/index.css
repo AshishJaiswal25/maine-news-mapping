@@ -394,6 +394,159 @@ body {
   }
 }
 
+/* A comparison's charts (chat/CompareCharts.tsx). Text stays in the ink
+   colours; only the marks and swatches carry a region's colour. */
+.compare {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.compare-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.compare-legend li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.compare-legend small {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.compare-swatch {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+.compare-legend .compare-swatch {
+  margin-right: 0;
+}
+.compare-caption {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.compare-figure {
+  margin: 14px 0 0;
+}
+.compare-title {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.compare-plot {
+  position: relative;
+}
+.compare-plot svg {
+  display: block;
+  overflow: visible;
+}
+.compare-label {
+  font-size: 11px;
+  fill: var(--text);
+}
+.compare-value {
+  font-size: 11px;
+  fill: #4b5260;
+  font-variant-numeric: tabular-nums;
+}
+.compare-category {
+  font-size: 11px;
+  fill: #4b5260;
+}
+.compare-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.compare-crosshair {
+  stroke: #9aa1ad;
+  stroke-width: 1;
+}
+.compare-segment {
+  outline: none;
+}
+.compare-tip-head {
+  color: var(--text);
+  font-weight: 600;
+}
+.compare-tip-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.compare-tip-line i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.compare-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.compare-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+  color: #4b5260;
+}
+.compare-table th[scope="col"] {
+  padding-left: 16px;
+  text-align: right;
+  color: var(--muted);
+}
+.compare-table th[scope="col"]:first-child {
+  padding-left: 0;
+}
+.compare-more {
+  margin-top: 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.compare-more > summary {
+  cursor: pointer;
+  line-height: 1.4;
+}
+.compare-side {
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.compare-side > summary {
+  cursor: pointer;
+}
+.compare-side .row-table th[scope="row"] {
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.compare-side .row-table th[scope="col"] {
+  color: var(--text);
+  white-space: nowrap;
+}
+
 .row-table-wrap {
   margin-top: 8px;
   overflow-x: auto;

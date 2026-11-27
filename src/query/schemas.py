@@ -93,6 +93,16 @@ class MapLayer(BaseModel):
             "instead of summing towns, which counts a two-town story twice."
         ),
     )
+    categories: dict[str, str] | None = Field(
+        default=None,
+        description="Town GEOID to a category or region key, for a map of kinds, not amounts.",
+    )
+    county_categories: dict[str, str] | None = Field(
+        default=None, description="County GEOID to region key, for the county view."
+    )
+    district_categories: dict[Literal["house", "senate"], dict[str, str]] | None = Field(
+        default=None, description="Per chamber, district id to region key."
+    )
     geojson: dict[str, Any] | None = None
 
 
@@ -106,7 +116,7 @@ class MapRenderer(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["class_breaks", "heatmap", "graduated_symbol", "simple"]
+    type: Literal["class_breaks", "heatmap", "graduated_symbol", "simple", "regions"]
     field: str | None = Field(default=None, description="Value field being symbolized.")
     breaks: list[float] = Field(
         default_factory=list, description="Class break upper bounds, ascending."
@@ -151,6 +161,16 @@ class MapPopup(BaseModel):
     fields: list[str] = Field(default_factory=list)
 
 
+class MapRegion(BaseModel):
+    """One region of a comparison map. The interface colours it by its place
+    in the list, the same colour its charts use."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    name: str
+
+
 class MapSpec(BaseModel):
     """A rendering instruction for the interface.
 
@@ -180,6 +200,14 @@ class MapSpec(BaseModel):
     renderer: MapRenderer | None = None
     legend: MapLegend = Field(default_factory=MapLegend)
     popup: MapPopup = Field(default_factory=MapPopup)
+
+    regions: list[MapRegion] = Field(
+        default_factory=list, description="A comparison's regions, in the order they were named."
+    )
+    level: Literal["town", "county", "house", "senate"] | None = Field(
+        default=None,
+        description="The unit the map should switch to, when the answer is about that unit.",
+    )
 
     # Retained for the non-map visuals, which need only two column names.
     label_field: str | None = None
@@ -218,7 +246,11 @@ class MapSpec(BaseModel):
             mode = self.layer.mode
             if mode == "feature_service" and not self.layer.feature_service_url:
                 raise ValueError("feature_service mode needs feature_service_url")
-            if mode == "value_join" and not self.layer.values:
+            if mode == "value_join" and self.renderer.type == "regions":
+                layer = self.layer
+                if not (layer.categories or layer.county_categories or layer.district_categories):
+                    raise ValueError("a regions map needs the places in each region")
+            elif mode == "value_join" and not self.layer.values:
                 raise ValueError("value_join mode needs a non-empty values map")
             if mode == "inline_geojson" and not self.layer.geojson:
                 raise ValueError("inline_geojson mode needs geojson")
@@ -236,6 +268,67 @@ class FocusPlace(BaseModel):
     stories: int | None = Field(
         default=None, description="Stories mainly about the place in the window, as mapped."
     )
+
+
+ChartId = Literal["stories", "per_resident", "topics", "weekly", "deserts", "outlets"]
+
+
+class CompareRegion(BaseModel):
+    """One region of a comparison: a place, or a named group of places."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(description="r1 to r4, in the order the question named them.")
+    name: str
+    kind: Literal["town", "county", "house", "senate", "state", "rest", "group"]
+    parts: list[str] = Field(default_factory=list, description="Display names of its places.")
+    population: int | None = None
+    stories: int = 0
+
+
+class ChartSeries(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    region: str = Field(description="The region key this series belongs to.")
+    values: list[float | None]
+
+
+class CompareChart(BaseModel):
+    """One chart of a comparison, built from counts and never by the model.
+
+    ``bars`` has one value per region; ``grouped`` and ``stacked`` one per
+    category (topics, desert categories); ``lines`` one per week, the
+    categories being each week's first day.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: ChartId
+    title: str
+    form: Literal["bars", "grouped", "lines", "stacked"]
+    unit: str
+    categories: list[str] = Field(default_factory=list)
+    category_ids: list[str] = Field(default_factory=list)
+    series: list[ChartSeries]
+    note: str | None = None
+
+
+class Comparison(BaseModel):
+    """Two to four regions side by side, with the charts that compare them.
+
+    ``charts`` holds every chart the numbers support. ``shown`` is which of
+    them the answer leads with, in order: the model's choice of what to show,
+    never of what the charts say.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    window: str
+    topic: str | None = None
+    regions: list[CompareRegion]
+    charts: list[CompareChart]
+    shown: list[ChartId] = Field(default_factory=list)
 
 
 class Answer(BaseModel):
@@ -265,6 +358,9 @@ class Answer(BaseModel):
             "The towns or counties the fetches were scoped to, for the map to zoom "
             "to. Empty for a statewide question."
         ),
+    )
+    comparison: Comparison | None = Field(
+        default=None, description="Set when the answer compares regions: its charts."
     )
     unanswerable_reason: str | None = Field(
         default=None,

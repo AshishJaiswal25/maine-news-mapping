@@ -25,6 +25,7 @@ import type {
 } from "../api/types";
 import { rollUpToCounties, rollUpToDistricts } from "./aggregate";
 import { type DESERT_HIDDEN, desertCountySymbolFor, desertSymbolFor } from "./deserts";
+import { isRegionMap, otherPlaceSymbol, regionSymbol, regionsAt } from "./regions";
 import {
   type Symbol,
   countySymbolFor,
@@ -57,6 +58,7 @@ export function rendererFor(
   municipalities: Municipality[],
   note: SurveyNote,
 ): UniqueValueRendererSpec {
+  if (isRegionMap(spec)) return regionRenderer(regionsAt(spec, "town"));
   // A categorical map names each place's state directly; nothing is derived.
   const categories = spec.layer?.categories;
   if (spec.renderer?.type === "categories" && categories) {
@@ -115,6 +117,7 @@ export function countyRendererFor(
   municipalities: Municipality[],
   note: SurveyNote,
 ): UniqueValueRendererSpec {
+  if (isRegionMap(spec)) return regionRenderer(regionsAt(spec, "county"));
   // The desert map's counties are a share of residents, on its own ramp. A
   // county the index cannot see is absent and falls through to the hatch.
   if (spec.renderer?.ramp === "desert") {
@@ -152,6 +155,7 @@ export function districtRendererFor(
   districts: District[],
   note: SurveyNote,
 ): UniqueValueRendererSpec {
+  if (isRegionMap(spec)) return regionRenderer(regionsAt(spec, chamber));
   const direct = spec.layer?.district_values?.[chamber];
   if (spec.renderer?.ramp === "desert") {
     const breaks = spec.renderer.county_breaks ?? [];
@@ -172,6 +176,24 @@ export function districtRendererFor(
   const breaks =
     (direct ? spec.renderer?.district_breaks?.[chamber] : undefined) ?? spec.renderer?.breaks ?? [];
   return areaRenderer(spec, rollup.values, rollup.partial, breaks);
+}
+
+/**
+ * A comparison map: each region in its colour, every other place quiet.
+ *
+ * The others fall to a measured quiet grey, not the "not surveyed" hatch:
+ * they were counted like every place, the question just did not ask about them.
+ */
+function regionRenderer(regions: Record<string, string>): UniqueValueRendererSpec {
+  return {
+    type: "unique-value",
+    field: "geoid",
+    defaultSymbol: otherPlaceSymbol(),
+    uniqueValueInfos: Object.entries(regions).map(([unit, key]) => ({
+      value: unit,
+      symbol: regionSymbol(key),
+    })),
+  };
 }
 
 /** A county or district renderer from values already summed to that unit. */
@@ -211,5 +233,10 @@ function areaRenderer(
 export function hasMapContent(spec: MapSpec): boolean {
   if (spec.status !== "ready") return false;
   if (spec.kind !== "choropleth" && spec.kind !== "points") return false;
+  if (isRegionMap(spec)) {
+    return (["town", "county", "house", "senate"] as const).some(
+      (level) => Object.keys(regionsAt(spec, level)).length > 0,
+    );
+  }
   return Object.keys(spec.layer?.values ?? {}).length > 0;
 }

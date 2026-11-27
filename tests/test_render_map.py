@@ -213,3 +213,18 @@ def test_extra_fields_are_rejected() -> None:
 def test_join_key_defaults_to_geoid() -> None:
     """GEOID is the project's join key everywhere."""
     assert MapLayer(mode="value_join", values=_values()).join_key == "geoid"
+
+
+def test_a_regions_map_needs_its_places_not_values() -> None:
+    regions = MapRenderer(type="regions")
+    with pytest.raises(ValidationError, match="needs the places in each region"):
+        MapSpec(
+            status="ready", kind="choropleth", layer=MapLayer(mode="value_join"), renderer=regions
+        )
+    spec = MapSpec(
+        status="ready",
+        kind="choropleth",
+        layer=MapLayer(mode="value_join", county_categories={"23019": "r1"}),
+        renderer=regions,
+    )
+    assert spec.layer.values == {}

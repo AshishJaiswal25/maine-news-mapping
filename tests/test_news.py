@@ -1140,6 +1140,322 @@ def test_ask_focus_places_carry_the_maps_name_and_count(news_fetch: Any) -> None
     assert news_fetch.focus_places([{"topic": "health"}]) == []
 
 
+# --- Ask: comparing places ---------------------------------------------------------
+
+# With shares, names and residents, as the real crosswalk has them. Brewer is
+# split: 40% of its residents in H001, 60% in H002.
+COMPARE_DISTRICTS = {
+    "chambers": {
+        "house": [
+            {
+                "id": "H001",
+                "number": 1,
+                "name": "House District 1",
+                "population": 34000,
+                "towns": [
+                    {"geoid": "2301904000", "population": 30000, "share": 1.0},
+                    {"geoid": "2301906000", "population": 4000, "share": 0.4},
+                ],
+            },
+            {
+                "id": "H002",
+                "number": 2,
+                "name": "House District 2",
+                "population": 6000,
+                "towns": [{"geoid": "2301906000", "population": 6000, "share": 0.6}],
+            },
+            {
+                "id": "H003",
+                "number": 3,
+                "name": "House District 3",
+                "population": 2000,
+                "towns": [{"geoid": "2302945000", "population": 2000, "share": 1.0}],
+            },
+        ],
+        "senate": [
+            {
+                "id": "S001",
+                "number": 1,
+                "name": "Senate District 1",
+                "population": 40000,
+                "towns": [
+                    {"geoid": "2301904000", "population": 30000, "share": 1.0},
+                    {"geoid": "2301906000", "population": 10000, "share": 1.0},
+                ],
+            }
+        ],
+    }
+}
+COMPARE_PEOPLE = {
+    "estimate": "Test estimates",
+    "population": {
+        "2301904000": 30000,
+        "2301906000": 10000,
+        "2301939475": 5000,
+        "2301739422": 100,
+        "2300560545": 70000,
+        "2302945000": 2000,
+    },
+}
+
+
+@pytest.fixture
+def compare_fetch(
+    store: NewsStore,
+    gazetteer: Gazetteer,
+    municipalities: list[Municipality],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """The news fetches over two Bangor stories (one shared with Brewer), with
+    districts and residents loaded."""
+    from src.geo import GeoStore
+    from src.query import news_fetches
+
+    _seed_later_bangor_story(store, gazetteer)
+    store.set_meta("window", {"start": "2026-09-30", "end": "2026-10-12", "days": 13})
+    shared = next(g["group_id"] for g in store.groups() if len(g["members"]) == 2)
+    store.save_topics(
+        {
+            "group_id": shared,
+            "status": "ok",
+            "via": "geotag",
+            "model": "test",
+            "input_basis": "full_text",
+            "raw": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cost_usd": 0.0,
+            "batch_id": None,
+            "tagged_at": "now",
+        },
+        "transportation",
+        [],
+    )
+    monkeypatch.setattr(news_fetches, "_municipalities", lambda: municipalities)
+    monkeypatch.setattr(news_fetches, "open_news_store", lambda: store)
+    monkeypatch.setattr(GeoStore, "read_districts", lambda self: COMPARE_DISTRICTS)
+    monkeypatch.setattr(GeoStore, "read_population", lambda self: COMPARE_PEOPLE)
+    monkeypatch.setattr(GeoStore, "read_municipalities", lambda self: municipalities)
+    return news_fetches
+
+
+def test_compare_counts_agree_with_the_map_and_the_story_lists(
+    compare_fetch: Any, store: NewsStore, gazetteer: Gazetteer
+) -> None:
+    rows, note, spec, comparison = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["Bangor"]}, {"places": ["Brewer"]}]
+    )
+    assert [(r["place"], r["stories"], r["population"]) for r in rows] == [
+        ("Bangor", 2, 30000),
+        ("Brewer", 1, 10000),
+    ]
+    for row, geoid in zip(rows, ("2301904000", "2301906000"), strict=True):
+        listed = query.stories_for(
+            store, geoid, "about", gazetteer=gazetteer, districts=COMPARE_DISTRICTS
+        )
+        assert row["stories"] == listed["total"]
+    assert rows[0]["per_10k_residents"] == 0.7 and rows[1]["per_10k_residents"] == 1.0
+    assert rows[0]["published_by_outlets_based_here"] == 2  # both BDN's, from Bangor
+    assert "1 of those stories were about both" in note
+
+    charts = {chart.id: chart for chart in comparison.charts}
+    assert [s.values for s in charts["stories"].series] == [[2], [1]]
+    # One story of Bangor's two was about transport; Brewer's only one was.
+    topics = charts["topics"]
+    assert topics.categories == ["Transportation"]
+    assert [s.values for s in topics.series] == [[50.0], [100.0]]
+    # The window holds a single full week, too few for a line.
+    assert "weekly" not in charts
+    # Two towns: each has one desert category, so there is no share chart.
+    assert "deserts" not in charts
+    assert [r.key for r in comparison.regions] == ["r1", "r2"]
+    assert spec.level == "town" and spec.layer.categories == {
+        "2301904000": "r1",
+        "2301906000": "r2",
+    }
+
+
+def test_compare_reads_districts_groups_and_all_of_maine(
+    compare_fetch: Any, store: NewsStore
+) -> None:
+    rows, note, spec, comparison = compare_fetch.news_compare_places(
+        store,
+        regions=[
+            {"places": ["HD 2"]},
+            {"places": ["Penobscot County"]},
+            {"name": "Bangor and Machias", "places": ["Bangor", "Machias"]},
+            {"places": ["Maine"]},
+        ],
+    )
+    by_place = {row["place"]: row for row in rows}
+    # H002 holds part of Brewer, so it has the Brewer story; its 6,000
+    # residents are its share of Brewer, and per resident is over all of Brewer.
+    h002 = by_place["House District 2"]
+    assert (h002["kind"], h002["stories"], h002["population"]) == ("House district", 1, 6000)
+    assert h002["per_10k_residents"] == 1.0
+    # The county holds its towns' stories, each once.
+    assert by_place["Penobscot County"]["stories"] == 2
+    group = by_place["Bangor and Machias"]
+    assert (group["kind"], group["made_of"], group["population"]) == (
+        "group of places",
+        "Bangor, Machias",
+        32000,
+    )
+    assert by_place["All of Maine"]["stories"] == 2
+    assert [r.key for r in comparison.regions] == ["r1", "r2", "r3", "maine"]
+    assert "split town counts in each of its districts" in note
+
+    # One map: the most specific part wins a town, and all of Maine is not drawn.
+    layer = spec.layer
+    assert layer.categories == {
+        "2301904000": "r3",  # Bangor, by name in the group
+        "2302945000": "r3",  # Machias
+        "2301906000": "r1",  # Brewer, through H002
+        "2301939475": "r2",  # Lincoln, the rest of Penobscot
+    }
+    assert layer.county_categories == {"23019": "r2"}
+    assert layer.district_categories == {"house": {"H002": "r1"}}
+    assert spec.level == "town"
+    assert [r.key for r in spec.regions] == ["r1", "r2", "r3"]
+
+    # Districts alone switch the map to their chamber.
+    *_, district_spec, _ = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["House District 1"]}, {"places": ["house district 3"]}]
+    )
+    assert district_spec.level == "house"
+    *_, county_spec, _ = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["Penobscot County"]}, {"places": ["Washington County"]}]
+    )
+    assert county_spec.level == "county"
+
+
+def test_the_rest_of_maine_is_what_the_other_regions_leave(
+    compare_fetch: Any, store: NewsStore
+) -> None:
+    rows, note, spec, comparison = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["Bangor"]}, {"places": ["the rest of Maine"]}]
+    )
+    bangor, rest = rows
+    # The bridge story names Brewer too, so it is in both; the budget story is
+    # Bangor's alone. Bangor plus the rest, less the shared one, is the state.
+    assert (bangor["stories"], rest["stories"]) == (2, 1)
+    assert "1 of those stories were about both" in note
+    *_, whole = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["Bangor"]}, {"places": ["Maine"]}]
+    )
+    assert bangor["stories"] + rest["stories"] - 1 == whole.regions[1].stories
+    assert (rest["kind"], rest["population"]) == ("rest of Maine", 117100 - 30000)
+    assert [r.key for r in comparison.regions] == ["r1", "maine"]
+    assert [r.key for r in spec.regions] == ["r1"]  # the rest is not drawn
+
+    # Beside a district holding part of Brewer, the rest keeps Brewer's other
+    # residents, but not its stories, which the district holds.
+    rows, *_ = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["HD 2"]}, {"places": ["rest of the state"]}]
+    )
+    rest = rows[1]
+    assert (rest["stories"], rest["population"]) == (2, 117100 - 6000)
+    assert rest["per_10k_residents"] == round(10_000 * 2 / (117100 - 10000), 1)
+
+
+def test_compare_refuses_names_it_cannot_read(compare_fetch: Any, store: NewsStore) -> None:
+    def note_for(*places: str) -> str:
+        rows, note, spec, comparison = compare_fetch.news_compare_places(
+            store, regions=[{"places": [place]} for place in places]
+        )
+        assert rows == [] and spec is None and comparison is None
+        return note
+
+    assert "House or a Senate district" in note_for("District 2", "Bangor")
+    assert "no House District 9" in note_for("House District 9", "Bangor")
+    assert "Atlantis" in note_for("Atlantis", "Bangor")
+    assert "two to 4 regions" in note_for("Bangor")
+    assert "only once" in note_for("Maine", "the state", "Bangor")
+    assert "only once" in note_for("Maine", "the rest of Maine", "Bangor")
+    _, bad, _, _ = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["Bangor"]}, {"places": ["Brewer"]}], topic="astrology"
+    )
+    assert bad.startswith("Unknown topic")
+
+
+def test_compare_weekly_chart_goes_per_resident_when_sizes_differ(
+    compare_fetch: Any, store: NewsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.news import compare
+
+    # Two full weeks: Mon Sep 28 to Sun Oct 4, and Oct 5 to 11.
+    store.set_meta("window", {"start": "2026-09-28", "end": "2026-10-11", "days": 14})
+    regions = [{"places": ["Bangor"]}, {"places": ["Brewer"]}]
+
+    def weekly() -> Any:
+        *_, comparison = compare_fetch.news_compare_places(store, regions=regions)
+        return next(chart for chart in comparison.charts if chart.id == "weekly")
+
+    counts = weekly()
+    assert (counts.unit, counts.categories) == ("stories", ["2026-09-28", "2026-10-05"])
+    assert [s.values for s in counts.series] == [[2, 0], [1, 0]]
+    # Bangor runs to twice Brewer's stories; past the ratio, both go per resident.
+    monkeypatch.setattr(compare, "SCALE_RATIO", 1.5)
+    rates = weekly()
+    assert rates.unit == "stories per 10,000 residents"
+    assert [s.values for s in rates.series] == [[0.7, 0.0], [1.0, 0.0]]
+
+
+def test_compare_by_topic_counts_only_that_topic(compare_fetch: Any, store: NewsStore) -> None:
+    rows, note, _, comparison = compare_fetch.news_compare_places(
+        store, regions=[{"places": ["Bangor"]}, {"places": ["Brewer"]}], topic="transport"
+    )
+    assert [row["stories"] for row in rows] == [1, 1]
+    assert "main topic Transportation" in note
+    assert comparison.topic == "Transportation"
+    assert "topics" not in {chart.id for chart in comparison.charts}
+
+
+def test_compare_answer_shows_the_charts_the_model_picked(compare_fetch: Any) -> None:
+    from types import SimpleNamespace
+    from typing import get_args
+
+    from src.news import compare
+    from src.query import schemas
+    from src.query.agent import QueryAgent, _ModelAnswer
+
+    assert get_args(schemas.ChartId) == compare.CHART_IDS
+
+    agent = object.__new__(QueryAgent)
+    agent.store = SimpleNamespace(  # type: ignore[assignment]
+        survey_coverage=lambda: SimpleNamespace(
+            is_empty=True, scopes=[], last_surveyed_at=None, outlets_in_registry=0, pending_review=0
+        )
+    )
+    records: list[Any] = []
+    maps: list[Any] = []
+    comparisons: list[Any] = []
+    tools = {tool.name: tool for tool in agent._build_tools(records, maps, comparisons)}
+    out = tools["news_compare_places"].invoke(
+        {"regions": [{"places": ["Bangor"]}, {"name": "Rest", "places": ["Brewer", "Machias"]}]}
+    )
+    assert len(out["rows"]) == 2
+    # The recorded arguments are plain data, which the place chips read.
+    assert records[0].arguments["regions"][1] == {"name": "Rest", "places": ["Brewer", "Machias"]}
+
+    def shown(*charts: str) -> list[str]:
+        model_answer = _ModelAnswer(text="x", charts=list(charts))
+        answer = agent._assemble(model_answer, records, out["rows"], maps, comparisons)
+        assert answer.comparison is not None and answer.map_spec.renderer.type == "regions"
+        return answer.comparison.shown
+
+    # Repeats are dropped and a chart the numbers cannot support is skipped.
+    assert shown("topics", "stories", "topics", "weekly") == ["topics", "stories"]
+    # Nothing picked: the default set, as far as it is available.
+    assert shown() == ["stories", "per_resident", "topics"]
+    focus = compare_fetch.focus_places([record.arguments for record in records])
+    assert [p["name"] for p in focus] == ["Bangor", "Brewer", "Machias"]
+    assert compare_fetch.place_focus(
+        [{"regions": [{"places": ["HD 2"]}, {"places": ["Maine"]}]}]
+    ) == ["H002"]
+
+
 # --- rolling window ------------------------------------------------------------------
 
 

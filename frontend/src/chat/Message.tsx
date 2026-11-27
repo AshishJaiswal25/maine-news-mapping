@@ -8,8 +8,11 @@
 
 import Markdown from "react-markdown";
 
-import type { Answer, FocusPlace } from "../api/types";
+import type { Answer, CompareRegion, FocusPlace } from "../api/types";
 import { hasMapContent } from "../map/applySpec";
+import { regionColour } from "../map/regions";
+import { CompareCharts } from "./CompareCharts";
+import { sideBySide } from "./compare";
 import { useReveal } from "./useReveal";
 
 export interface Turn {
@@ -109,7 +112,16 @@ export function Message({ turn, isActiveMap, onRestoreMap, onFlyTo }: Props) {
               </div>
             )}
 
-            {answer.rows.length > 0 && <RowTable rows={answer.rows} />}
+            {/* A comparison's charts, then its rows turned on their side: one
+                row per measure, a column per place. */}
+            {answer.comparison && <CompareCharts comparison={answer.comparison} />}
+
+            {answer.rows.length > 0 &&
+              (answer.comparison && sideBySide(answer.rows, answer.comparison.regions) ? (
+                <SideBySide rows={answer.rows} regions={answer.comparison.regions} />
+              ) : (
+                <RowTable rows={answer.rows} />
+              ))}
 
             {/* A status while this answer is the one on the map, so it never
                 looks like a button that does nothing; a button once another
@@ -146,6 +158,51 @@ export function Message({ turn, isActiveMap, onRestoreMap, onFlyTo }: Props) {
         )}
       </div>
     </div>
+  );
+}
+
+/** A comparison's numbers, a column per region under its colour and name. */
+function SideBySide({
+  rows,
+  regions,
+}: {
+  rows: Record<string, unknown>[];
+  regions: CompareRegion[];
+}) {
+  const measures = sideBySide(rows, regions) ?? [];
+  return (
+    <details className="compare-side" open={false}>
+      <summary>All the numbers, side by side</summary>
+      <div className="row-table-wrap">
+        <table className="row-table">
+          <thead>
+            <tr>
+              <th />
+              {regions.map((region) => (
+                <th key={region.key} scope="col">
+                  <span
+                    className="compare-swatch"
+                    style={{ background: regionColour(region.key) }}
+                    aria-hidden="true"
+                  />
+                  {region.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {measures.map((measure) => (
+              <tr key={measure.measure}>
+                <th scope="row">{measure.measure}</th>
+                {measure.values.map((value, index) => (
+                  <td key={regions[index].key}>{value}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 

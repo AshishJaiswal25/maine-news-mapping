@@ -47,6 +47,7 @@ import { countyRendererFor, districtRendererFor, rendererFor } from "./applySpec
 import { type BasemapOption, basemapById } from "./basemaps";
 import { DEFAULT_LAYER_STATE, type LayerState, LayersPanel } from "./LayersPanel";
 import { displayNames, districtTowns } from "./names";
+import { isRegionMap, regionLegend } from "./regions";
 import { COLOURS, legendFor, symbolFor } from "./stateColouring";
 import { TownSearch } from "./TownSearch";
 import { type TownOption, townOptions } from "./townMatch";
@@ -552,6 +553,18 @@ export function MapPanel({
     }
   }, [spec, note, municipalities, districts]);
 
+  // An answer about counties or districts shows that unit: a comparison of two
+  // House districts opens on the House map. Once per answer, so a reader who
+  // then switches unit is left where they chose.
+  const wantedLevel = spec?.level ?? null;
+  useEffect(() => {
+    if (!wantedLevel) return;
+    if (wantedLevel === "county" && !countiesAvailable) return;
+    if ((wantedLevel === "house" || wantedLevel === "senate") && !districts) return;
+    setLayers((state) => (state.level === wantedLevel ? state : { ...state, level: wantedLevel }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spec, countiesAvailable, districts]);
+
   // Every control below changes how existing layers draw. None fetches.
   useEffect(() => {
     const town = townLayerRef.current;
@@ -650,8 +663,10 @@ export function MapPanel({
     }
     const extent = extents.reduce((all: Extent, next) => all.union(next), extents[0].clone());
     // A lone town gets three times its size; a county, a district or several
-    // places is already big enough to show where it sits.
-    const room = towns.length === 1 && geoids.length === 1 ? 3 : 1.6;
+    // places is already big enough to show where it sits. Several towns get
+    // more, so the outer ones clear the panels at the map's edges.
+    const room =
+      towns.length === 1 && geoids.length === 1 ? 3 : towns.length === geoids.length ? 2.4 : 1.6;
     const arrived = await view
       .goTo(extent.expand(room), { duration: 900 })
       .then(() => true)
@@ -697,7 +712,9 @@ export function MapPanel({
   }
 
   const legend = spec
-    ? legendFor(spec, layers.level)
+    ? isRegionMap(spec)
+      ? regionLegend(spec, layers.level)
+      : legendFor(spec, layers.level)
     : legendFor({ kind: "none" } as MapSpec, layers.level);
 
   return (
