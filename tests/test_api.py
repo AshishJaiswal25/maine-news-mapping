@@ -162,6 +162,12 @@ class TestGeography:
     ) -> None:
         assert client.get("/news/stories", params={"geoid": geoid}).status_code == 422
 
+    @pytest.mark.parametrize("geoid", ["X007", "H07", "230190", "H0070"])
+    def test_trend_takes_the_same_ids_as_stories(self, client: TestClient, geoid: str) -> None:
+        assert client.get("/news/trend", params={"geoid": geoid}).status_code == 422
+        # Left out, the trend is all of Maine's.
+        assert client.get("/news/trend").status_code != 422
+
     def test_municipalities_carry_their_provenance(self, client: TestClient) -> None:
         """A published number must be traceable to a TIGER vintage, so the
         manifest travels with the rows rather than being fetched separately."""

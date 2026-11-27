@@ -19,7 +19,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { ApiError, fetchNewsStories } from "../api/client";
+import { ApiError, fetchNewsStories, fetchNewsTrend } from "../api/client";
 import type {
   DesertCategoryId,
   District,
@@ -32,6 +32,7 @@ import type {
   NewsPeriod,
   NewsStories,
   NewsSummary,
+  NewsTrend,
   NewsView,
   SelectedPlace,
 } from "../api/types";
@@ -44,6 +45,7 @@ import {
 import { displayNames, districtTowns } from "../map/names";
 import { donutSlices } from "./donut";
 import { ALL_DAYS, hasPeriod, periodLabel } from "./period";
+import { TrendChart } from "./TrendChart";
 
 interface Props {
   view: NewsMapView;
@@ -127,10 +129,28 @@ export function NewsPanel({
     };
   }, [selected, storiesView, includeMentioned, period]);
 
-  const names = useMemo(
-    () => displayNames(municipalities),
-    [municipalities],
-  );
+  // Stories a week for the selected place, or for all of Maine above the
+  // most-covered list. The whole window whatever the dates, so it is not
+  // fetched again when they change. The desert summary has no chart.
+  const [trend, setTrend] = useState<NewsTrend | null>(null);
+  const [trendLoading, setTrendLoading] = useState(false);
+  const trendGeoid = selected?.geoid ?? null;
+  const wantTrend = selected !== null || view !== "deserts";
+  useEffect(() => {
+    if (!wantTrend) return;
+    let cancelled = false;
+    setTrendLoading(true);
+    fetchNewsTrend(trendGeoid, storiesView, includeMentioned)
+      .then((result) => !cancelled && setTrend(result))
+      // A server without the trend route draws no chart rather than an error.
+      .catch(() => !cancelled && setTrend(null))
+      .finally(() => !cancelled && setTrendLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [trendGeoid, storiesView, includeMentioned, wantTrend]);
+
+  const names = useMemo(() => displayNames(municipalities), [municipalities]);
 
   const districtById = useMemo(
     () =>
@@ -256,7 +276,6 @@ export function NewsPanel({
           </section>
         )}
 
-
         {selected ? (
           <section className="news-section">
             <div className="news-place-head">
@@ -271,6 +290,12 @@ export function NewsPanel({
             {view === "deserts" && deserts && (
               <DesertDetail deserts={deserts} geoid={selected.geoid} level={level} />
             )}
+            <TrendChart
+              trend={trend}
+              loading={trendLoading}
+              period={period}
+              heading={view === "published" ? "Stories published a week" : "Stories a week"}
+            />
             {loading && <p className="hint">Loading stories…</p>}
             {storiesError && <p className="hint">{storiesError}</p>}
             {stories && !loading && (
@@ -322,42 +347,58 @@ export function NewsPanel({
             level={level}
           />
         ) : (
-          <section className="news-section">
-            <h3 className="news-subhead">
-              Most {view === "about" ? "written about" : "published from"}
-            </h3>
-            {top.length === 0 ? (
-              <p className="hint">Nothing to show yet.</p>
-            ) : (
-              <ol className="top-list">
-                {top.map(([geoid, value]) => (
-                  <li key={geoid}>
-                    <button
-                      type="button"
-                      onClick={() => onSelect({ geoid, name: label(geoid), level })}
-                    >
-                      <span>
-                        {label(geoid)}
-                        {/* "House District 21" says nothing on its own; its towns say where. */}
-                        {districtById.has(geoid) && (
-                          <small>{districtTowns(districtById.get(geoid)!, names, 2)}</small>
-                        )}
-                      </span>
-                      <em>{value}</em>
-                    </button>
-                  </li>
-                ))}
-              </ol>
+          <>
+            {trend && (
+              <section className="news-section">
+                <TrendChart
+                  trend={trend}
+                  loading={trendLoading}
+                  period={period}
+                  heading={
+                    view === "published"
+                      ? "Stories published a week, all of Maine"
+                      : "Stories a week, all of Maine"
+                  }
+                />
+              </section>
             )}
-            {zeroCount > 0 && (
-              <p className="hint">
-                {zeroCount}{" "}
-                {level === "town" ? "places" : level === "county" ? "counties" : "districts"}{" "}
-                {view === "about" ? "had no tagged story" : "have no indexed outlet"}. Click any
-                place on the map to see its stories.
-              </p>
-            )}
-          </section>
+            <section className="news-section">
+              <h3 className="news-subhead">
+                Most {view === "about" ? "written about" : "published from"}
+              </h3>
+              {top.length === 0 ? (
+                <p className="hint">Nothing to show yet.</p>
+              ) : (
+                <ol className="top-list">
+                  {top.map(([geoid, value]) => (
+                    <li key={geoid}>
+                      <button
+                        type="button"
+                        onClick={() => onSelect({ geoid, name: label(geoid), level })}
+                      >
+                        <span>
+                          {label(geoid)}
+                          {/* "House District 21" says nothing on its own; its towns say where. */}
+                          {districtById.has(geoid) && (
+                            <small>{districtTowns(districtById.get(geoid)!, names, 2)}</small>
+                          )}
+                        </span>
+                        <em>{value}</em>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {zeroCount > 0 && (
+                <p className="hint">
+                  {zeroCount}{" "}
+                  {level === "town" ? "places" : level === "county" ? "counties" : "districts"}{" "}
+                  {view === "about" ? "had no tagged story" : "have no indexed outlet"}. Click any
+                  place on the map to see its stories.
+                </p>
+              )}
+            </section>
+          </>
         )}
 
         {summary &&

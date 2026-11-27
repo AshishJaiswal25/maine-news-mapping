@@ -293,6 +293,40 @@ export interface NewsStories {
   stories: NewsStory[];
 }
 
+/** One Monday-to-Sunday week of the window, the first and last cut to it. */
+export interface TrendWeek {
+  start: string;
+  end: string;
+  /** How many of the week's days the window holds. */
+  days: number;
+  partial: boolean;
+  stories: number;
+}
+
+/** The latest full weeks against as many full weeks before them. */
+export interface TrendChange {
+  /** "too_short": not enough full weeks yet; "too_few": too few stories to say. */
+  status: "ok" | "too_short" | "too_few";
+  weeks: number;
+  recent: number | null;
+  before: number | null;
+  /** Null when there is nothing to compare against. */
+  percent: number | null;
+  /** The gap is no bigger than chance would give at this many stories. */
+  steady: boolean | null;
+}
+
+/** Stories a week across the whole window, for one place or all of Maine. */
+export interface NewsTrend {
+  geoid: string | null;
+  view: NewsView;
+  include_mentioned: boolean;
+  window: NewsWindow | null;
+  total: number;
+  weeks: TrendWeek[];
+  change: TrendChange;
+}
+
 /** One group of the window's stories, by what they are about. */
 export interface StoryBreakdownRow {
   id: "on_map" | "mentioned" | "no_place" | "national" | "outside" | "untagged";

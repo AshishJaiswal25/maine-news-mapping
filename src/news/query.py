@@ -25,8 +25,11 @@ a story about Bangor and Brewer is one Penobscot County story, not two.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
-from collections import defaultdict
+import math
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -336,61 +339,215 @@ def stories_for(
     groups = {group["group_id"]: group for group in store.groups()}
     runs = store.geotag_runs()
     topics = store.story_topics()
-    is_county = len(geoid) == 5
-    district_towns: set[str] | None = None
-    if legislative.DISTRICT_ID.match(geoid):
-        if districts is None:
-            districts = GeoStore().read_districts()
-        district_towns = {
-            town["geoid"] for town in legislative.towns_by_district(districts).get(geoid, [])
-        }
-
-    def holds(place: str) -> bool:
-        """Whether a tagged or home GEOID is inside the place asked about."""
-        if district_towns is not None:
-            return place in district_towns
-        return place == geoid or (is_county and len(place) == 10 and _county_of(place) == geoid)
-
+    holds = place_test(geoid, districts)
     rows: list[dict[str, Any]] = []
 
-    maine = maine_story_ids(store)
     if view == "about":
-        by_group: dict[str, dict[str, Any]] = {}
-        for tag in store.geotags():
-            if tag["role"] != "primary" and not include_mentioned:
-                continue
-            if tag["group_id"] not in maine and not all_scopes:
-                continue
-            if period is not None and tag["group_id"] not in period:
-                continue
-            if not holds(tag["geoid"]):
-                continue
-            current = by_group.get(tag["group_id"])
-            if current is None or (current["role"] == "mentioned" and tag["role"] == "primary"):
-                by_group[tag["group_id"]] = tag
-        for group_id, tag in by_group.items():
+        tagged = tags_inside(
+            store, holds, include_mentioned=include_mentioned, all_scopes=all_scopes
+        )
+        for group_id, tag in tagged.items():
             group = groups.get(group_id)
-            if group is None:
+            if group is None or (period is not None and group_id not in period):
                 continue
             rows.append(_story_payload(group, runs.get(group_id), tag, topics=topics))
     else:
-        order = first_publishers(store)
-        for group_id in stories_in_view(store, include_mentioned=include_mentioned):
-            if period is not None and group_id not in period:
-                continue
+        credited = published_inside(
+            store, holds, include_mentioned=include_mentioned, gazetteer=gazetteer
+        )
+        for group_id, domain in credited.items():
             group = groups.get(group_id)
-            first = order.get(group_id)
-            if group is None or not first:
+            if group is None or (period is not None and group_id not in period):
                 continue
-            home = home_geoid(first[0], gazetteer)[0]
-            if home and holds(home):
-                publisher = [m for m in group["members"] if m["domain"] == first[0]]
-                rows.append(
-                    _story_payload(group, runs.get(group_id), None, publisher, topics=topics)
-                )
+            publisher = [m for m in group["members"] if m["domain"] == domain]
+            rows.append(_story_payload(group, runs.get(group_id), None, publisher, topics=topics))
 
     rows.sort(key=lambda row: row["published_at"], reverse=True)
     return {"geoid": geoid, "view": view, "total": len(rows), "stories": rows[:limit]}
+
+
+def place_test(geoid: str | None, districts: dict[str, Any] | None) -> Callable[[str], bool]:
+    """Whether a tagged or home GEOID is inside a town, county or district.
+
+    ``None`` is all of Maine, which holds every place a story is counted at.
+    """
+    if geoid is None:
+        return lambda place: True
+    if legislative.DISTRICT_ID.match(geoid):
+        if districts is None:
+            districts = GeoStore().read_districts()
+        towns = {town["geoid"] for town in legislative.towns_by_district(districts).get(geoid, [])}
+        return lambda place: place in towns
+    if len(geoid) == 5:
+        return lambda place: place == geoid or (len(place) == 10 and _county_of(place) == geoid)
+    return lambda place: place == geoid
+
+
+def tags_inside(
+    store: NewsStore,
+    holds: Callable[[str], bool],
+    *,
+    include_mentioned: bool,
+    all_scopes: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """The stories about a place, each with its tag there, a main subject
+    preferred to a passing mention."""
+    maine = maine_story_ids(store)
+    by_group: dict[str, dict[str, Any]] = {}
+    for tag in store.geotags():
+        if tag["role"] != "primary" and not include_mentioned:
+            continue
+        if tag["group_id"] not in maine and not all_scopes:
+            continue
+        if not holds(tag["geoid"]):
+            continue
+        current = by_group.get(tag["group_id"])
+        if current is None or (current["role"] == "mentioned" and tag["role"] == "primary"):
+            by_group[tag["group_id"]] = tag
+    return by_group
+
+
+def published_inside(
+    store: NewsStore,
+    holds: Callable[[str], bool],
+    *,
+    include_mentioned: bool,
+    gazetteer: Gazetteer | None = None,
+) -> dict[str, str]:
+    """The stories published from a place: each story about Maine whose first
+    publisher's home town is inside it, with that publisher's domain."""
+    order = first_publishers(store)
+    credited: dict[str, str] = {}
+    for group_id in stories_in_view(store, include_mentioned=include_mentioned):
+        first = order.get(group_id)
+        if not first:
+            continue
+        home = home_geoid(first[0], gazetteer)[0]
+        if home and holds(home):
+            credited[group_id] = first[0]
+    return credited
+
+
+# The change line compares the latest full weeks with as many weeks before
+# them: up to four of each, and never fewer than two.
+TREND_MAX_WEEKS = 4
+TREND_MIN_WEEKS = 2
+# Below this many stories across the weeks compared, a rise or fall is a few
+# stories either way, and the change line says so instead of giving a percent.
+TREND_MIN_STORIES = 20
+
+
+def window_weeks(start: str, end: str) -> list[dict[str, Any]]:
+    """The window's days as Monday-to-Sunday weeks, the first and last cut to
+    the window, each with how many of its days the window holds."""
+    first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    weeks: list[dict[str, Any]] = []
+    monday = first - dt.timedelta(days=first.weekday())
+    while monday <= last:
+        week_start = max(monday, first)
+        week_end = min(monday + dt.timedelta(days=6), last)
+        days = (week_end - week_start).days + 1
+        weeks.append(
+            {
+                "start": week_start.isoformat(),
+                "end": week_end.isoformat(),
+                "days": days,
+                "partial": days < 7,
+            }
+        )
+        monday += dt.timedelta(days=7)
+    return weeks
+
+
+def trend_change(weeks: list[dict[str, Any]]) -> dict[str, Any]:
+    """The latest full weeks' stories against as many full weeks before them.
+
+    Part weeks are left out: the newest week is the one the window is still
+    filling, and counted as it stands it would read as a fall every time.
+    ``status`` is ``ok`` with a percent, ``too_short`` when the window does not
+    yet hold enough full weeks, or ``too_few`` when there are too few stories
+    for a percent to mean anything.
+
+    ``steady`` marks a gap no bigger than weeks of the same news would give by
+    chance, taking story counts to vary like a Poisson count: within two
+    standard deviations of the difference, 2 * sqrt(recent + before). So 190
+    against 201 stories reads as about the same while 2,146 against 2,359,
+    the same few percent at ten times the size, reads as the fall it is.
+    """
+    full = [week["stories"] for week in weeks if not week["partial"]]
+    span = min(TREND_MAX_WEEKS, len(full) // 2)
+    change: dict[str, Any] = {
+        "status": "too_short",
+        "weeks": span,
+        "recent": None,
+        "before": None,
+        "percent": None,
+        "steady": None,
+    }
+    if span < TREND_MIN_WEEKS:
+        return change
+    recent = sum(full[-span:])
+    before = sum(full[-2 * span : -span])
+    change.update(recent=recent, before=before, status="too_few")
+    if recent + before >= TREND_MIN_STORIES:
+        change["status"] = "ok"
+        change["percent"] = round(100 * (recent - before) / before) if before else None
+        change["steady"] = abs(recent - before) <= 2 * math.sqrt(recent + before)
+    return change
+
+
+def trend(
+    store: NewsStore,
+    geoid: str | None,
+    view: View,
+    *,
+    include_mentioned: bool = False,
+    gazetteer: Gazetteer | None = None,
+    districts: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Stories a week across the whole window, for one place or all of Maine.
+
+    Counted by the rules ``stories_for`` lists them by, so the weeks inside a
+    date range add up to the count the map shows for it. Always the whole
+    window, so a narrowed date range can be seen against the weeks around it.
+    """
+    holds = place_test(geoid, districts)
+    if view == "about":
+        matched: Iterable[str] = tags_inside(store, holds, include_mentioned=include_mentioned)
+    else:
+        matched = published_inside(
+            store, holds, include_mentioned=include_mentioned, gazetteer=gazetteer
+        )
+    weeks = weekly_stories(store, matched)
+    return {
+        "geoid": geoid,
+        "view": view,
+        "include_mentioned": include_mentioned,
+        "window": store.get_meta("window"),
+        "total": sum(week["stories"] for week in weeks),
+        "weeks": weeks,
+        "change": trend_change(weeks),
+    }
+
+
+def weekly_stories(store: NewsStore, groups: Iterable[str]) -> list[dict[str, Any]]:
+    """The window's weeks, each with how many of these story groups fall in it.
+
+    A group's day is its canonical copy's, as everywhere a story is dated.
+    """
+    group_days = store.group_days()
+    per_day = Counter(group_days[group_id] for group_id in groups if group_id in group_days)
+    window = store.get_meta("window")
+    if window:
+        bounds: tuple[str, str] | None = (window["start"], window["end"])
+    else:
+        bounds = (min(per_day), max(per_day)) if per_day else None
+    weeks = window_weeks(*bounds) if bounds else []
+    for week in weeks:
+        week["stories"] = sum(
+            n for day, n in per_day.items() if week["start"] <= day <= week["end"]
+        )
+    return weeks
 
 
 def _story_payload(

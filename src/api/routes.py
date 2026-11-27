@@ -12,6 +12,7 @@ sign that logic is leaking out of ``src/query`` and into the transport.
     GET  /news/summary    the news window: counts, caveats, what needs review
     GET  /news/coverage   per-town and per-county story counts for one view
     GET  /news/stories    the stories behind one place's count
+    GET  /news/trend      stories a week for one place, or all of Maine
     GET  /news/network    the outlet-to-place coverage graph
     GET  /news/deserts    each place's coverage category, for the desert map
 
@@ -329,6 +330,22 @@ async def news_stories(
         start=first,
         end=last,
     )
+
+
+@router.get("/news/trend")
+async def news_trend(
+    # As for /news/stories; left out, all of Maine.
+    geoid: str | None = Query(
+        default=None, min_length=4, max_length=10, pattern=r"^(\d{5}|\d{10}|[HS]\d{3})$"
+    ),
+    view: Literal["about", "published"] = "about",
+    include_mentioned: bool = False,
+) -> dict[str, Any]:
+    """Stories a week across the whole window for one town, county or district,
+    or for all of Maine, with the latest full weeks against the weeks before."""
+    from src.news import query
+
+    return query.trend(_news_store(), geoid, view, include_mentioned=include_mentioned)
 
 
 @router.get("/news/network")

@@ -489,6 +489,76 @@ def test_a_date_range_counts_only_the_stories_dated_inside_it(
     assert query.stories_for(store, "23019", "about", end="2026-09-30")["total"] == 0
 
 
+def test_window_weeks_run_monday_to_sunday_and_cut_the_ends_to_the_window() -> None:
+    weeks = query.window_weeks("2026-09-30", "2026-11-23")
+    assert len(weeks) == 9
+    assert weeks[0] == {"start": "2026-09-30", "end": "2026-10-04", "days": 5, "partial": True}
+    assert weeks[1] == {"start": "2026-10-05", "end": "2026-10-11", "days": 7, "partial": False}
+    assert weeks[-1] == {"start": "2026-11-23", "end": "2026-11-23", "days": 1, "partial": True}
+    assert sum(week["days"] for week in weeks) == 55
+
+
+def test_trend_weeks_add_up_to_the_counts_the_map_and_lists_show(
+    store: NewsStore, gazetteer: Gazetteer
+) -> None:
+    # Stories on Thu Oct 1 (Bangor and Brewer) and Sat Oct 3 (Bangor).
+    _seed_later_bangor_story(store, gazetteer)
+    store.set_meta("window", {"start": "2026-09-30", "end": "2026-10-12", "days": 13})
+
+    def weekly(geoid: str | None, view: query.View = "about") -> list[int]:
+        result = query.trend(store, geoid, view, gazetteer=gazetteer, districts=DISTRICTS)
+        assert result["total"] == sum(result["weeks"][i]["stories"] for i in range(3))
+        return [week["stories"] for week in result["weeks"]]
+
+    assert weekly("2301904000") == [2, 0, 0]  # Bangor
+    assert weekly("2301906000") == [1, 0, 0]  # Brewer
+    assert weekly("23019") == [2, 0, 0]  # Penobscot: the shared story once
+    assert weekly("H002") == [1, 0, 0]  # the part of Brewer in H002
+    assert weekly(None) == [2, 0, 0]  # all of Maine
+    assert weekly("2302945000") == [0, 0, 0]  # Machias: never tagged
+    assert weekly("2301904000", "published") == [2, 0, 0]  # both BDN's
+    for geoid in ("2301904000", "23019", "H002"):
+        listed = query.stories_for(store, geoid, "about", gazetteer=gazetteer, districts=DISTRICTS)
+        assert sum(weekly(geoid)) == listed["total"]
+
+
+def _weeks(*stories: int, partial_last: int | None = None) -> list[dict[str, Any]]:
+    weeks = [{"stories": n, "partial": False} for n in stories]
+    if partial_last is not None:
+        weeks.append({"stories": partial_last, "partial": True})
+    return weeks
+
+
+def test_trend_change_compares_full_weeks_and_holds_back_on_small_numbers() -> None:
+    # The day-old week is left out; four full weeks against the four before.
+    change = query.trend_change(_weeks(10, 10, 10, 10, 8, 8, 8, 8, partial_last=1))
+    assert change == {
+        "status": "ok",
+        "weeks": 4,
+        "recent": 32,
+        "before": 40,
+        "percent": -20,
+        # Eight stories either way is within chance at this size.
+        "steady": True,
+    }
+    # Seven full weeks: three against three, the oldest left over.
+    doubled = query.trend_change(_weeks(99, 5, 5, 5, 10, 10, 10))
+    assert (doubled["percent"], doubled["steady"]) == (100, False)
+    # The same few percent is noise for a town and a fall for the state.
+    town = query.trend_change(_weeks(67, 67, 67, 63, 63, 64))
+    state = query.trend_change(_weeks(786, 786, 787, 715, 715, 716))
+    assert (town["percent"], town["steady"]) == (-5, True)
+    assert (state["percent"], state["steady"]) == (-9, False)
+    # A handful of stories is not a trend.
+    few = query.trend_change(_weeks(1, 2, 1, 0, 1, 2))
+    assert (few["status"], few["percent"], few["steady"]) == ("too_few", None, None)
+    # Three full weeks cannot be split into two against two.
+    assert query.trend_change(_weeks(10, 10, 10))["status"] == "too_short"
+    # Up from nothing has no percent.
+    rise = query.trend_change(_weeks(0, 0, 10, 12))
+    assert (rise["status"], rise["recent"], rise["percent"]) == ("ok", 22, None)
+
+
 def test_a_date_range_narrows_the_counts_beside_the_map(
     store: NewsStore, gazetteer: Gazetteer
 ) -> None:

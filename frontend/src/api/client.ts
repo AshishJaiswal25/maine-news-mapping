@@ -12,6 +12,7 @@ import type {
   NewsDeserts,
   NewsPeriod,
   NewsStories,
+  NewsTrend,
   NewsSummary,
   NewsView,
 } from "./types";
@@ -112,6 +113,17 @@ export async function fetchNewsStories(
     period,
   );
   return (await unwrap(await fetch(`${BASE}/news/stories?${params}`))) as NewsStories;
+}
+
+/** Stories a week for a town, county or district, or all of Maine with no place. */
+export async function fetchNewsTrend(
+  geoid: string | null,
+  view: NewsView,
+  includeMentioned: boolean,
+): Promise<NewsTrend> {
+  const params = new URLSearchParams({ view, include_mentioned: String(includeMentioned) });
+  if (geoid !== null) params.set("geoid", geoid);
+  return (await unwrap(await fetch(`${BASE}/news/trend?${params}`))) as NewsTrend;
 }
 
 export async function fetchNewsDeserts(): Promise<NewsDeserts> {
