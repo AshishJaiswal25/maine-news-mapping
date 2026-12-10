@@ -46,6 +46,8 @@ import { hasMapContent } from "./map/applySpec";
 import { type DesertFilter, desertSpec } from "./map/deserts";
 import { NetworkView } from "./network/NetworkView";
 import { DateRange } from "./news/DateRange";
+import { displayNames } from "./map/names";
+import { FrontPage } from "./news/FrontPage";
 import { NewsPanel } from "./news/NewsPanel";
 import { ALL_DAYS, hasPeriod } from "./news/period";
 import { type EntryTarget, Landing } from "./landing/Landing";
@@ -125,6 +127,18 @@ function tabFromUrl(): EntryTarget | null {
 
 const URL_TAB: Record<EntryTarget, string> = { news: "map", network: "network", ask: "ask" };
 
+/**
+ * The town a `?paper=` link opens as a front page, and a day of the week to
+ * open on (`&week=`), so a front page can be sent as a link.
+ */
+function paperFromUrl(): { geoid: string; day: string | null } | null {
+  const params = new URLSearchParams(window.location.search);
+  const geoid = params.get("paper");
+  if (!geoid || !/^\d{10}$/.test(geoid)) return null;
+  const day = params.get("week");
+  return { geoid, day: day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null };
+}
+
 /** The news map view a `?view=` value names, so a link can open the desert map. */
 function viewFromUrl(): NewsMapView {
   const view = new URLSearchParams(window.location.search).get("view");
@@ -147,6 +161,27 @@ export default function App() {
   // A question chosen on the front page, placed in the Ask box for the reader
   // to send. Keyed so choosing the same question twice still fills the box.
   const [seed, setSeed] = useState<{ text: string; id: number } | null>(null);
+
+  // A town's week as a newspaper front page: a full-page sheet over the map,
+  // in the same tab. A `?paper=` link opens one straight away, with its town
+  // picked underneath, so closing it leaves that town in the panel.
+  const [linkedPaper] = useState(paperFromUrl);
+  const [paper, setPaper] = useState(linkedPaper);
+
+  function openPaper(geoid: string) {
+    setPaper({ geoid, day: null });
+    // Its own history entry, so the browser's Back button closes it.
+    window.history.pushState({ paper: true }, "", `?tab=map&paper=${geoid}`);
+  }
+
+  function closePaper() {
+    if ((window.history.state as { paper?: boolean } | null)?.paper) {
+      window.history.back();
+    } else {
+      setPaper(null);
+      window.history.replaceState(null, "", "?tab=map");
+    }
+  }
 
   function showTab(target: EntryTarget) {
     if (target === "network") {
@@ -176,6 +211,7 @@ export default function App() {
       const tab = tabFromUrl();
       setEntered(tab !== null);
       if (tab) showTab(tab);
+      setPaper(paperFromUrl());
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -208,7 +244,9 @@ export default function App() {
   // The panel's counts for those days; null while they are the window's.
   const [periodSummary, setPeriodSummary] = useState<NewsSummary | null>(null);
   const [newsError, setNewsError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<SelectedPlace | null>(null);
+  const [selected, setSelected] = useState<SelectedPlace | null>(() =>
+    linkedPaper ? { geoid: linkedPaper.geoid, name: "", level: "town" } : null,
+  );
   const [level, setLevel] = useState<SelectedPlace["level"]>("town");
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [countyNames, setCountyNames] = useState<Record<string, string>>({});
@@ -268,12 +306,21 @@ export default function App() {
 
   // Loaded the first time the desert view opens, then kept: it changes only
   // when the data does, which is once a day.
+  // A front page needs it too, for the town's category and population.
+  const wantDeserts = view === "deserts" || paper !== null;
   useEffect(() => {
-    if (view !== "deserts" || deserts) return;
+    if (!wantDeserts || deserts) return;
     fetchNewsDeserts()
       .then(setDeserts)
       .catch((exc) => setNewsError(exc instanceof ApiError ? exc.message : String(exc)));
-  }, [view, deserts]);
+  }, [wantDeserts, deserts]);
+
+  // A town opened from a link is named once the town list arrives.
+  const townNames = useMemo(() => displayNames(municipalities), [municipalities]);
+  useEffect(() => {
+    if (!selected || selected.name || municipalities.length === 0) return;
+    setSelected({ ...selected, name: townNames[selected.geoid] ?? selected.geoid });
+  }, [selected, municipalities, townNames]);
 
   // A selection belongs to one unit; switching unit clears it.
   useEffect(() => setSelected((current) => (current?.level === level ? current : null)), [level]);
@@ -370,6 +417,7 @@ export default function App() {
               selected={selected}
               onSelect={setSelected}
               onClear={() => setSelected(null)}
+              onFrontPage={openPaper}
               level={level}
               municipalities={municipalities}
               countyNames={countyNames}
@@ -417,6 +465,25 @@ export default function App() {
           period={period}
           onPeriod={setPeriod}
           bounds={summary?.window ?? null}
+        />
+      )}
+      {paper && (
+        <FrontPage
+          key={paper.geoid}
+          geoid={paper.geoid}
+          name={townNames[paper.geoid] ?? ""}
+          day={paper.day}
+          countyNames={countyNames}
+          summary={summary}
+          deserts={deserts}
+          onWeek={(start) =>
+            window.history.replaceState(
+              window.history.state,
+              "",
+              `?tab=map&paper=${paper.geoid}&week=${start}`,
+            )
+          }
+          onClose={closePaper}
         />
       )}
     </>

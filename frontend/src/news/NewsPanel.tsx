@@ -63,6 +63,8 @@ interface Props {
   selected: SelectedPlace | null;
   onSelect: (place: SelectedPlace) => void;
   onClear: () => void;
+  /** Opens a town's week as a newspaper front page, over the map. */
+  onFrontPage: (geoid: string) => void;
   level: SelectedPlace["level"];
   municipalities: Municipality[];
   countyNames: Record<string, string>;
@@ -96,6 +98,7 @@ export function NewsPanel({
   selected,
   onSelect,
   onClear,
+  onFrontPage,
   level,
   municipalities,
   countyNames,
@@ -280,9 +283,21 @@ export function NewsPanel({
           <section className="news-section">
             <div className="news-place-head">
               <h2>{selected.name}</h2>
-              <button type="button" className="link-button" onClick={onClear}>
-                Clear
-              </button>
+              <div className="news-place-actions">
+                {selected.level === "town" && (
+                  <button
+                    type="button"
+                    className="front-page-button"
+                    onClick={() => onFrontPage(selected.geoid)}
+                    title="See this town's week as a newspaper front page"
+                  >
+                    Front page
+                  </button>
+                )}
+                <button type="button" className="link-button" onClick={onClear}>
+                  Clear
+                </button>
+              </div>
             </div>
             {selectedDistrict && (
               <p className="hint">{districtTowns(selectedDistrict, names, 12)}</p>
