@@ -101,7 +101,53 @@ export function openingWeek(weeks: PaperWeek[], day: string | null = null): numb
   return weeks.length - 1;
 }
 
+/**
+ * The topic names, for a page drawn before the server's own list arrives (the
+ * server's list wins once it does). Mirrors src/prompts/topic_prompts.py.
+ */
+export const FALLBACK_TOPICS: readonly { id: string; short: string }[] = [
+  { id: "public_safety", short: "Public safety" },
+  { id: "health", short: "Health" },
+  { id: "education", short: "Schools" },
+  { id: "transportation", short: "Transport" },
+  { id: "economy", short: "Jobs & housing" },
+  { id: "environment", short: "Environment" },
+  { id: "community_services", short: "Services & events" },
+  { id: "government", short: "Government" },
+  { id: "sports", short: "Sports & rec" },
+  { id: "community_life", short: "Community life" },
+  { id: "other", short: "Other" },
+];
+
+/** A story's day as the server dates it: its canonical copy's, as listed. */
 const storyDay = (story: NewsStory) => story.published_at.slice(0, 10);
+
+/** The stories dated inside a week, by the same rule as the server's date filter. */
+export function storiesInWeek(
+  stories: readonly NewsStory[],
+  week: Pick<PaperWeek, "start" | "end">,
+): NewsStory[] {
+  return stories.filter((story) => {
+    const day = storyDay(story);
+    return week.start <= day && day <= week.end;
+  });
+}
+
+/**
+ * Whether one request for the whole window holds all of a week's stories.
+ * The server lists them newest first and stops at its limit, so when it
+ * stopped short of ``total``, only the weeks after the oldest day it reached
+ * are complete; that day itself may have been cut partway.
+ */
+export function windowHoldsWeek(
+  fetched: readonly NewsStory[],
+  total: number,
+  week: Pick<PaperWeek, "start">,
+): boolean {
+  if (fetched.length >= total) return true;
+  const oldest = fetched.reduce((min, story) => (storyDay(story) < min ? storyDay(story) : min), "9999-12-31");
+  return week.start > oldest;
+}
 
 /** Newest first; on the same day, the story more outlets ran, then the fuller headline. */
 export function byNewsValue(a: NewsStory, b: NewsStory): number {

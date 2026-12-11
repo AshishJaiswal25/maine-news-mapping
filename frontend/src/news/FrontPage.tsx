@@ -21,10 +21,17 @@ import {
   useState,
 } from "react";
 
-import { ApiError, fetchNewsStories } from "../api/client";
-import type { DesertCategoryId, NewsDeserts, NewsStories, NewsStory, NewsSummary } from "../api/types";
+import { describeFailure, fetchNewsStories, retrying } from "../api/client";
+import type { DesertCategoryId, NewsDeserts, NewsStories, NewsStory, NewsWindow } from "../api/types";
 import { DESERT_COLOURS } from "../map/deserts";
-import { buildFrontPage, openingWeek, type PaperWeek, paperWeeks } from "./paper";
+import {
+  buildFrontPage,
+  openingWeek,
+  type PaperWeek,
+  paperWeeks,
+  storiesInWeek,
+  windowHoldsWeek,
+} from "./paper";
 import "./frontPage.css";
 
 /** Loaded the first time a front page shows, so the map never waits on it. */
@@ -43,7 +50,9 @@ interface Props {
   /** A day in the week to open on; null opens the latest full week. */
   day: string | null;
   countyNames: Record<string, string>;
-  summary: NewsSummary | null;
+  /** The window's first and last days, from whichever of the map's loads arrives first. */
+  newsWindow: NewsWindow | null;
+  topics: readonly { id: string; short: string }[];
   deserts: NewsDeserts | null;
   /** Told the first day of each week the reader turns to. */
   onWeek: (start: string) => void;
@@ -133,7 +142,8 @@ export function FrontPage({
   name,
   day,
   countyNames,
-  summary,
+  newsWindow,
+  topics,
   deserts,
   onWeek,
   onClose,
@@ -161,33 +171,73 @@ export function FrontPage({
     };
   }, []);
 
-  const newsWindow = summary?.window ?? null;
-  const weeks = useMemo(() => (newsWindow ? paperWeeks(newsWindow) : []), [newsWindow]);
+  const windowStart = newsWindow?.start ?? null;
+  const windowEnd = newsWindow?.end ?? null;
+  const weeks = useMemo(
+    () => (windowStart && windowEnd ? paperWeeks({ start: windowStart, end: windowEnd }) : []),
+    [windowStart, windowEnd],
+  );
   const [weekIndex, setWeekIndex] = useState<number | null>(null);
   useEffect(() => {
     if (weeks.length > 0 && weekIndex === null) setWeekIndex(openingWeek(weeks, day));
   }, [weeks, weekIndex, day]);
   const week = weekIndex === null ? null : weeks[weekIndex];
 
-  const [stories, setStories] = useState<NewsStories | null>(null);
+  // One request for the town's whole window serves every week, so turning
+  // pages is instant; on the hosted site each request can take several
+  // seconds. It starts at once, without waiting for the window's dates. A
+  // town with more stories than one request returns gets its older weeks
+  // fetched one at a time, as the reader turns to them.
+  // A request the server failed is tried twice more on its own; if it still
+  // fails, "Try again" bumps `attempt`, which asks once more.
+  const [everything, setEverything] = useState<NewsStories | null>(null);
+  const [byWeek, setByWeek] = useState<Record<string, NewsStory[]>>({});
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!week) return;
+    if (everything) return;
     let live = true;
-    setStories(null);
-    setError(null);
-    fetchNewsStories(geoid, "about", true, 1000, false, { start: week.start, end: week.end })
-      .then((response) => live && setStories(response))
-      .catch((exc) => live && setError(exc instanceof ApiError ? exc.message : String(exc)));
+    retrying(() => fetchNewsStories(geoid, "about", true, 1000, false, null))
+      .then((response) => live && setEverything(response))
+      .catch((exc) => live && setError(describeFailure(exc)));
     return () => {
       live = false;
     };
-  }, [geoid, week]);
+  }, [geoid, attempt, everything]);
+
+  const held = week !== null && everything !== null && windowHoldsWeek(everything.stories, everything.total, week);
+  const weekStart = week?.start ?? null;
+  const weekEnd = week?.end ?? null;
+  const needWeek = everything !== null && weekStart !== null && !held && !(weekStart in byWeek);
+  useEffect(() => {
+    if (!needWeek || weekStart === null || weekEnd === null) return;
+    let live = true;
+    retrying(() =>
+      fetchNewsStories(geoid, "about", true, 1000, false, { start: weekStart, end: weekEnd }),
+    )
+      .then((response) => live && setByWeek((found) => ({ ...found, [weekStart]: response.stories })))
+      .catch((exc) => live && setError(describeFailure(exc)));
+    return () => {
+      live = false;
+    };
+  }, [geoid, needWeek, weekStart, weekEnd, attempt]);
+
+  function tryAgain() {
+    setError(null);
+    setAttempt((n) => n + 1);
+  }
+
+  const shown = useMemo(() => {
+    if (!week || !everything) return null;
+    return held ? storiesInWeek(everything.stories, week) : (byWeek[week.start] ?? null);
+  }, [week, everything, held, byWeek]);
 
   function turn(step: number) {
     if (weekIndex === null) return;
     const target = Math.min(weeks.length - 1, Math.max(0, weekIndex + step));
     if (target === weekIndex) return;
+    // A week that failed to load stays failed for its own page only.
+    if (everything) setError(null);
     setWeekIndex(target);
     onWeek(weeks[target].start);
   }
@@ -199,8 +249,8 @@ export function FrontPage({
   const colour = category ? DESERT_COLOURS[category.id] : "var(--fp-rule)";
   const civicTopics = deserts?.rule.civic_topics ?? DEFAULT_CIVIC_TOPICS;
   const page = useMemo(
-    () => (stories ? buildFrontPage(stories.stories, summary?.topics ?? [], civicTopics) : null),
-    [stories, summary, civicTopics],
+    () => (shown ? buildFrontPage(shown, topics, civicTopics) : null),
+    [shown, topics, civicTopics],
   );
   const since = newsWindow ? monthDay(newsWindow.start) : "";
   const showGaps = category !== null && CIVIC_GAP_CATEGORIES.has(category.id);
@@ -223,9 +273,23 @@ export function FrontPage({
 
   let body: ReactNode;
   if (error) {
-    body = <p className="fp-status">{error}</p>;
+    body = (
+      <div className="fp-status">
+        <p className="fp-status-error">{error}</p>
+        <p>
+          <button type="button" className="fp-retry" onClick={tryAgain}>
+            Try again
+          </button>
+        </p>
+      </div>
+    );
   } else if (!page || !week) {
-    body = <p className="fp-status">Setting the page…</p>;
+    body = (
+      <div className="fp-status">
+        <p className="fp-status-line">Gathering {name ? `${name}'s` : "the town's"} stories…</p>
+        <p>This can take up to half a minute when the map's server has been idle.</p>
+      </div>
+    );
   } else if (page.main.length === 0) {
     const cantTell = category?.id === "cant_tell";
     body = (

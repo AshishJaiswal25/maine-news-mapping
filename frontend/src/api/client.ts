@@ -44,6 +44,41 @@ async function unwrap(response: Response): Promise<unknown> {
   throw new ApiError(detail, response.status);
 }
 
+/** The message an ApiError carries when the server gave no reason. */
+const BARE_STATUS = /^Request failed \(\d+\)$/;
+
+/**
+ * Words for a failed request: the server's own when it explained itself, and
+ * plain ones when it never answered or failed without saying why, which on
+ * the hosted site usually means it was asleep or restarting.
+ */
+export function describeFailure(exc: unknown): string {
+  if (exc instanceof ApiError && !(exc.status >= 500 && BARE_STATUS.test(exc.message))) {
+    return exc.message;
+  }
+  return "The map's server didn't answer. It may be starting up; try again in a minute.";
+}
+
+/**
+ * A request tried again when the server never answered or failed with a 5xx,
+ * as a waking or restarting server does, waiting a little longer each time.
+ * Anything the server refused on purpose (a 4xx) fails at once.
+ */
+export async function retrying<T>(
+  request: () => Promise<T>,
+  { tries = 3, delayMs = 3000 }: { tries?: number; delayMs?: number } = {},
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await request();
+    } catch (exc) {
+      const passing = !(exc instanceof ApiError) || exc.status >= 500;
+      if (!passing || attempt >= tries) throw exc;
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
+    }
+  }
+}
+
 export async function ask(request: AskRequest): Promise<Answer> {
   const response = await fetch(`${BASE}/ask`, {
     method: "POST",

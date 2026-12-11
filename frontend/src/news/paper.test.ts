@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { NewsStory } from "../api/types";
-import { buildFrontPage, openingWeek, paperWeeks, pickLead } from "./paper";
+import {
+  buildFrontPage,
+  openingWeek,
+  paperWeeks,
+  pickLead,
+  storiesInWeek,
+  windowHoldsWeek,
+} from "./paper";
 
 const TOPICS = [
   { id: "public_safety", short: "Public safety" },
@@ -139,5 +146,31 @@ describe("laying out the sections", () => {
       CIVIC,
     );
     expect(page.newsrooms).toBe(3);
+  });
+});
+
+describe("one request for the whole window", () => {
+  const week = { start: "2026-11-30", end: "2026-12-06" };
+  const on = (day: string) => story({ published_at: `${day}T15:00:00+00:00` });
+
+  it("splits into weeks by each story's listed day, both ends included", () => {
+    const stories = [on("2026-11-29"), on("2026-11-30"), on("2026-12-03"), on("2026-12-06"), on("2026-12-07")];
+    expect(storiesInWeek(stories, week).map((s) => s.published_at.slice(0, 10))).toEqual([
+      "2026-11-30",
+      "2026-12-03",
+      "2026-12-06",
+    ]);
+  });
+
+  it("holds every week when nothing was cut", () => {
+    expect(windowHoldsWeek([on("2026-12-05")], 1, { start: "2026-09-28" })).toBe(true);
+  });
+
+  it("when cut at the limit, holds only the weeks after the oldest day reached", () => {
+    // Newest first, cut partway through Nov 25: that day and earlier may be missing stories.
+    const fetched = [on("2026-12-08"), on("2026-12-01"), on("2026-11-25")];
+    expect(windowHoldsWeek(fetched, 40, { start: "2026-11-30" })).toBe(true);
+    expect(windowHoldsWeek(fetched, 40, { start: "2026-11-23" })).toBe(false);
+    expect(windowHoldsWeek(fetched, 40, { start: "2026-11-25" })).toBe(false);
   });
 });

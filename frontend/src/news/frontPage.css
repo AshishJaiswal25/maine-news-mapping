@@ -292,10 +292,48 @@
   font-size: 13px;
 }
 .fp-status {
-  margin: 0;
-  padding: 32px 0;
+  display: grid;
+  gap: 4px;
+  padding: 40px 0;
   text-align: center;
   color: var(--fp-muted);
+  font-size: 13px;
+}
+.fp-status p {
+  margin: 0;
+}
+.fp-status .fp-status-error {
+  font-size: 15px;
+  color: var(--fp-ink-2);
+}
+.fp-retry {
+  margin-top: 6px;
+  border: 1px solid var(--fp-ink);
+  border-radius: 999px;
+  background: var(--fp-paper);
+  padding: 6px 14px;
+  font: 600 13px/1.2 var(--fp-label);
+  color: var(--fp-ink);
+  cursor: pointer;
+}
+.fp-retry:hover {
+  border-color: var(--fp-accent);
+}
+.fp-status .fp-status-line {
+  font-family: var(--fp-head);
+  font-size: 18px;
+  font-style: italic;
+  color: var(--fp-ink-2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fp-status-line {
+    animation: fp-breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes fp-breathe {
+    50% {
+      opacity: 0.45;
+    }
+  }
 }
 
 /* --- stories ------------------------------------------------------------------ */

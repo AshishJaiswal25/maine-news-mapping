@@ -19,7 +19,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { ApiError, fetchNewsStories, fetchNewsTrend } from "../api/client";
+import { describeFailure, fetchNewsStories, fetchNewsTrend, retrying } from "../api/client";
 import type {
   DesertCategoryId,
   District,
@@ -121,11 +121,9 @@ export function NewsPanel({
     let cancelled = false;
     setLoading(true);
     setStoriesError(null);
-    fetchNewsStories(selected.geoid, storiesView, includeMentioned, 200, false, period)
+    retrying(() => fetchNewsStories(selected.geoid, storiesView, includeMentioned, 200, false, period))
       .then((result) => !cancelled && setStories(result))
-      .catch(
-        (exc) => !cancelled && setStoriesError(exc instanceof ApiError ? exc.message : String(exc)),
-      )
+      .catch((exc) => !cancelled && setStoriesError(describeFailure(exc)))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;

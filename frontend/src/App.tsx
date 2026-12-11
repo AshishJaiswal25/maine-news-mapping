@@ -17,13 +17,14 @@
 import { useEffect, useMemo, useState } from "react";
 
 import {
-  ApiError,
+  describeFailure,
   fetchCounties,
   fetchDistricts,
   fetchMunicipalities,
   fetchNewsCoverage,
   fetchNewsDeserts,
   fetchNewsSummary,
+  retrying,
 } from "./api/client";
 import type {
   DistrictsResponse,
@@ -48,6 +49,7 @@ import { NetworkView } from "./network/NetworkView";
 import { DateRange } from "./news/DateRange";
 import { displayNames } from "./map/names";
 import { FrontPage } from "./news/FrontPage";
+import { FALLBACK_TOPICS } from "./news/paper";
 import { NewsPanel } from "./news/NewsPanel";
 import { ALL_DAYS, hasPeriod } from "./news/period";
 import { type EntryTarget, Landing } from "./landing/Landing";
@@ -253,9 +255,9 @@ export default function App() {
   const [districts, setDistricts] = useState<DistrictsResponse | null>(null);
 
   useEffect(() => {
-    fetchNewsSummary()
+    retrying(() => fetchNewsSummary())
       .then(setSummary)
-      .catch((exc) => setNewsError(exc instanceof ApiError ? exc.message : String(exc)));
+      .catch((exc) => setNewsError(describeFailure(exc)));
     fetchCounties()
       .then(({ counties }) =>
         setCountyNames(Object.fromEntries(counties.map((c) => [c.geoid, c.name]))),
@@ -273,7 +275,7 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    fetchNewsCoverage(coverageView, includeMentioned, period)
+    retrying(() => fetchNewsCoverage(coverageView, includeMentioned, period))
       .then((result) => {
         if (!cancelled) {
           setCoverage(result);
@@ -281,7 +283,7 @@ export default function App() {
         }
       })
       .catch(
-        (exc) => !cancelled && setNewsError(exc instanceof ApiError ? exc.message : String(exc)),
+        (exc) => !cancelled && setNewsError(describeFailure(exc)),
       );
     return () => {
       cancelled = true;
@@ -294,10 +296,10 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    fetchNewsSummary(shownPeriod)
+    retrying(() => fetchNewsSummary(shownPeriod))
       .then((result) => !cancelled && setPeriodSummary(result))
       .catch(
-        (exc) => !cancelled && setNewsError(exc instanceof ApiError ? exc.message : String(exc)),
+        (exc) => !cancelled && setNewsError(describeFailure(exc)),
       );
     return () => {
       cancelled = true;
@@ -310,10 +312,14 @@ export default function App() {
   const wantDeserts = view === "deserts" || paper !== null;
   useEffect(() => {
     if (!wantDeserts || deserts) return;
-    fetchNewsDeserts()
+    retrying(fetchNewsDeserts)
       .then(setDeserts)
-      .catch((exc) => setNewsError(exc instanceof ApiError ? exc.message : String(exc)));
-  }, [wantDeserts, deserts]);
+      .catch((exc) => {
+        // A front page manages without it: only its category label waits on
+        // it. Only the desert map itself needs to say it failed.
+        if (view === "deserts") setNewsError(describeFailure(exc));
+      });
+  }, [wantDeserts, deserts, view]);
 
   // A town opened from a link is named once the town list arrives.
   const townNames = useMemo(() => displayNames(municipalities), [municipalities]);
@@ -474,7 +480,10 @@ export default function App() {
           name={townNames[paper.geoid] ?? ""}
           day={paper.day}
           countyNames={countyNames}
-          summary={summary}
+          // The summary is slow on the hosted site; the map's own counts carry
+          // the same window and arrive sooner.
+          newsWindow={summary?.window ?? coverage?.window ?? null}
+          topics={summary?.topics ?? FALLBACK_TOPICS}
           deserts={deserts}
           onWeek={(start) =>
             window.history.replaceState(
