@@ -14,7 +14,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { ApiError, ask, askStream } from "../api/client";
 import type { Answer, AskRequest, FocusPlace } from "../api/types";
-import { EXAMPLE_QUESTIONS } from "../landing/Landing";
 import { historyFor } from "./history";
 import { Message, type Turn } from "./Message";
 
@@ -176,24 +175,6 @@ export function ChatPanel({
             onFlyTo={onFlyTo}
           />
         ))}
-
-        {turns.length === 0 && !busy && (
-          <div className="chat-examples">
-            <p>Try one of these, or ask your own:</p>
-            {EXAMPLE_QUESTIONS.map((question) => (
-              <button
-                key={question}
-                type="button"
-                onClick={() => {
-                  setDraft(question);
-                  inputRef.current?.focus();
-                }}
-              >
-                {question}
-              </button>
-            ))}
-          </div>
-        )}
 
         {busy && (
           <div className="turn turn-assistant">
