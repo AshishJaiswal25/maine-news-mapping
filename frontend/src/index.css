@@ -65,6 +65,31 @@ body {
   letter-spacing: -0.01em;
   margin: 0;
 }
+.chat-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.new-conversation {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.new-conversation:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.new-conversation:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .chat-header p {
   margin: 4px 0 0;
   font-size: 12px;
@@ -213,6 +238,37 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* The agent's steps while it answers: finished ones ticked and quiet, the
+   current one with the pulsing dots. */
+.bubble-steps {
+  color: var(--muted);
+}
+.agent-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.agent-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-steps li.is-done {
+  font-size: 12.5px;
+  opacity: 0.75;
+}
+.agent-steps li.is-current {
+  color: var(--text);
+}
+.step-done {
+  width: 21px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 11px;
 }
 
 /* Three pulsing dots beside the status text. Signals "working" continuously,

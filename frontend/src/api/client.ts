@@ -3,6 +3,7 @@
 import type {
   Answer,
   AskRequest,
+  AskStep,
   County,
   DistrictsResponse,
   MapLevel,
@@ -86,6 +87,75 @@ export async function ask(request: AskRequest): Promise<Answer> {
     body: JSON.stringify(request),
   });
   return (await unwrap(response)) as Answer;
+}
+
+export interface SseEvent {
+  event: string;
+  data: string;
+}
+
+/**
+ * Reads server-sent events out of a growing buffer. Returns the complete
+ * events and whatever trails the last blank line, to prepend to the next chunk.
+ * Comment lines (the server's keep-alives) carry nothing and are dropped.
+ */
+export function parseSse(buffer: string): { events: SseEvent[]; rest: string } {
+  const blocks = buffer.replace(/\r\n/g, "\n").split("\n\n");
+  const rest = blocks.pop() ?? "";
+  const events: SseEvent[] = [];
+  for (const block of blocks) {
+    let event = "message";
+    const data: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+    }
+    if (data.length > 0) events.push({ event, data: data.join("\n") });
+  }
+  return { events, rest };
+}
+
+/**
+ * Asks a question and reports what the agent does while it answers. Steps
+ * arrive through `onStep` as each fetch starts; the promise settles with the
+ * answer, or fails with an ApiError carrying the server's reason.
+ */
+export async function askStream(
+  request: AskRequest,
+  onStep: (step: AskStep) => void,
+): Promise<{ answer: Answer; cached: boolean }> {
+  const response = await fetch(`${BASE}/ask/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(request),
+  });
+  // A refusal before any work (disabled, rate-limited) is a plain HTTP error.
+  if (!response.ok || !response.body) {
+    await unwrap(response);
+    throw new ApiError("The answer could not be read.", response.status);
+  }
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const { events, rest } = parseSse(buffer + value);
+    buffer = rest;
+    for (const { event, data } of events) {
+      const payload = JSON.parse(data);
+      if (event === "step") onStep(payload as AskStep);
+      else if (event === "answer") {
+        void reader.cancel();
+        return payload as { answer: Answer; cached: boolean };
+      } else if (event === "error") {
+        void reader.cancel();
+        throw new ApiError(String(payload.detail), Number(payload.status) || 502);
+      }
+    }
+  }
+  // The connection closed without an answer: a restart or a dropped network.
+  throw new ApiError("The connection closed before the answer arrived.", 502);
 }
 
 export async function fetchMunicipalities(): Promise<MunicipalitiesResponse> {

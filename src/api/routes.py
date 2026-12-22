@@ -4,6 +4,7 @@ Four endpoints, deliberately. Anything the interface needs beyond these is a
 sign that logic is leaking out of ``src/query`` and into the transport.
 
     POST /ask             ask one question, get a grounded answer
+    POST /ask/stream      the same, with the agent's steps as server-sent events
     GET  /boundaries      the 529 municipal polygons, once
     GET  /boundaries/{unit}  county, House or Senate district polygons, once each
     GET  /municipalities  the 529 attribute rows, once
@@ -25,16 +26,20 @@ unorganized territory - which is a distinction the interface must render.
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
 
 from src.api.guard import AskRefusedError, client_key, guard
 from src.geo.store import GeoNotIngestedError, GeoStore
 from src.models.llm_client import BudgetExceededError
 from src.query.agent import QueryAgent
+from src.query.answer_cache import AnswerCache
 from src.query.schemas import Answer, AskRequest
 from src.utils.config import settings
 from src.utils.logger import get_logger
@@ -57,20 +62,31 @@ def _spent(agent: QueryAgent | None) -> float:
     return float(getattr(tracker, "cost_usd", 0.0) or 0.0)
 
 
-@router.post("/ask", response_model=Answer)
-async def ask(request: AskRequest, http: Request) -> Answer:
-    """Answer one question from collected data.
+def _answer_cache(http: Request) -> AnswerCache | None:
+    return getattr(http.app.state, "answer_cache", None)
 
-    A fresh ``QueryAgent`` per request, for two reasons. Its ``UsageTracker``
-    carries a spend ceiling, and a shared one would accumulate across every
-    caller until the whole service refused to answer. Its store replays the
-    collection log on construction, so a question asked after a review reflects
-    that decision rather than a snapshot taken at boot.
+
+def _precheck(request: AskRequest, http: Request) -> tuple[str | None, Answer | None]:
+    """Refuse a question, or find it already answered, before any spend.
+
+    Returns the question's cache key and, when the same question was answered
+    on the same data, that answer. A cached answer costs nothing, so it is
+    served ahead of the spend and rate limits: the front page's example
+    questions keep working after the day's budget is gone.
     """
     if not settings.ask_enabled:
         raise HTTPException(
             status_code=503, detail="Questions are switched off on this deployment."
         )
+
+    cache = _answer_cache(http)
+    key = cache.key(request.question, request.history) if cache is not None else None
+    if cache is not None and key is not None:
+        cached = cache.get(key)
+        if cached is not None:
+            log.info("api.answer_cache_hit", question=request.question[:120], hits=cache.hits)
+            return key, cached
+
     try:
         guard.check(
             client_key(
@@ -79,7 +95,21 @@ async def ask(request: AskRequest, http: Request) -> Answer:
         )
     except AskRefusedError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    return key, None
 
+
+async def _answer(
+    request: AskRequest,
+    on_step: Callable[[str], None] | None = None,
+) -> Answer:
+    """Answer one question from collected data, as an ``HTTPException`` on failure.
+
+    A fresh ``QueryAgent`` per request, for two reasons. Its ``UsageTracker``
+    carries a spend ceiling, and a shared one would accumulate across every
+    caller until the whole service refused to answer. Its store replays the
+    collection log on construction, so a question asked after a review reflects
+    that decision rather than a snapshot taken at boot.
+    """
     agent: QueryAgent | None = None
     try:
         # Construction is inside the try on purpose. Building the agent reads
@@ -87,7 +117,10 @@ async def ask(request: AskRequest, http: Request) -> Answer:
         # outside a handler's try bypasses the CORS middleware - so the browser
         # reports a CORS failure and the real cause never reaches the console.
         agent = QueryAgent()
-        answer = await agent.ask(request.question, history=request.history)
+        if on_step is None:
+            answer = await agent.ask(request.question, history=request.history)
+        else:
+            answer = await agent.ask(request.question, history=request.history, on_step=on_step)
     except BudgetExceededError as exc:
         guard.record(exc.spent)
         # 429 rather than 500: the request was well-formed and the service is
@@ -125,6 +158,113 @@ async def ask(request: AskRequest, http: Request) -> Answer:
 
     guard.record(_spent(agent))
     return answer
+
+
+async def _answer_and_keep(
+    request: AskRequest,
+    http: Request,
+    key: str | None,
+    on_step: Callable[[str], None] | None = None,
+) -> Answer:
+    answer = await _answer(request, on_step)
+    cache = _answer_cache(http)
+    if cache is not None and key is not None:
+        cache.put(key, answer)
+    return answer
+
+
+@router.post("/ask", response_model=Answer)
+async def ask(request: AskRequest, http: Request, response: Response) -> Answer:
+    """Answer one question from collected data, in one response."""
+    key, cached = _precheck(request, http)
+    if cached is not None:
+        response.headers["X-Answer-Cache"] = "hit"
+        return cached
+    return await _answer_and_keep(request, http, key)
+
+
+# A comment line sent while the agent is quiet, so a proxy does not close a
+# connection that is only waiting on a long think.
+KEEPALIVE_S = 15.0
+# Answers still running after their reader left. Held so they are not garbage
+# collected mid-answer; they finish, are paid for, and are kept in the cache.
+_unattended: set[asyncio.Task[Answer]] = set()
+
+
+def _event(name: str, data: dict[str, Any]) -> str:
+    return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _finish_unattended(task: asyncio.Task[Answer]) -> None:
+    _unattended.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        log.info("api.ask_unattended_failed", error=str(task.exception()))
+
+
+@router.post("/ask/stream")
+async def ask_stream(request: AskRequest, http: Request) -> StreamingResponse:
+    """Answer one question, saying what the agent is doing as it does it.
+
+    Server-sent events, in order: any number of ``step`` events
+    (``{"label": ...}``), then exactly one of ``answer``
+    (``{"answer": Answer, "cached": bool}``) or ``error``
+    (``{"status": int, "detail": str}``). Refusals before any work starts are
+    ordinary HTTP errors, as from ``/ask``.
+    """
+    key, cached = _precheck(request, http)
+
+    async def events() -> AsyncIterator[str]:
+        if cached is not None:
+            yield _event("answer", {"answer": cached.model_dump(mode="json"), "cached": True})
+            return
+
+        loop = asyncio.get_running_loop()
+        steps: asyncio.Queue[str] = asyncio.Queue()
+
+        def on_step(label: str) -> None:
+            # Fetches run in worker threads; the queue belongs to this loop.
+            loop.call_soon_threadsafe(steps.put_nowait, label)
+
+        task = asyncio.create_task(_answer_and_keep(request, http, key, on_step))
+        waiting: asyncio.Future[str] | None = None
+        try:
+            while not task.done():
+                waiting = asyncio.ensure_future(steps.get())
+                done, _ = await asyncio.wait(
+                    {task, waiting}, timeout=KEEPALIVE_S, return_when=asyncio.FIRST_COMPLETED
+                )
+                if waiting in done:
+                    yield _event("step", {"label": waiting.result()})
+                    continue
+                waiting.cancel()
+                if not done:
+                    yield ": keepalive\n\n"
+            while not steps.empty():
+                yield _event("step", {"label": steps.get_nowait()})
+            try:
+                answer = task.result()
+            except HTTPException as exc:
+                yield _event("error", {"status": exc.status_code, "detail": exc.detail})
+                return
+            except Exception as exc:  # pragma: no cover - _answer maps its own failures
+                log.exception("api.ask_stream_failed")
+                yield _event("error", {"status": 502, "detail": f"Something went wrong: {exc}"})
+                return
+            yield _event("answer", {"answer": answer.model_dump(mode="json"), "cached": False})
+        finally:
+            if waiting is not None and not waiting.done():
+                waiting.cancel()
+            if not task.done():
+                _unattended.add(task)
+                task.add_done_callback(_finish_unattended)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        # No caching or buffering between here and the browser, or the steps
+        # arrive all at once with the answer.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/boundaries")

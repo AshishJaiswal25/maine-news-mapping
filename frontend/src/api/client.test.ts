@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ApiError, describeFailure, retrying } from "./client";
+import { ApiError, describeFailure, parseSse, retrying } from "./client";
 
 describe("retrying a request", () => {
   it("tries again when the server never answered, and returns the first success", async () => {
@@ -59,5 +59,31 @@ describe("describing a failed request", () => {
   it("says it plainly when there was no answer or no reason", () => {
     expect(describeFailure(new TypeError("Failed to fetch"))).toBe(plain);
     expect(describeFailure(new ApiError("Request failed (502)", 502))).toBe(plain);
+  });
+});
+
+describe("reading server-sent events", () => {
+  it("returns complete events and keeps a partial one for the next chunk", () => {
+    const { events, rest } = parseSse(
+      'event: step\ndata: {"label":"Comparing Bangor and Lewiston"}\n\nevent: ans',
+    );
+    expect(events).toEqual([{ event: "step", data: '{"label":"Comparing Bangor and Lewiston"}' }]);
+    expect(rest).toBe("event: ans");
+  });
+
+  it("drops keep-alive comments", () => {
+    const { events } = parseSse(': keepalive\n\nevent: step\ndata: {"label":"x"}\n\n');
+    expect(events).toEqual([{ event: "step", data: '{"label":"x"}' }]);
+  });
+
+  it("reads an event split across chunks once it is whole", () => {
+    let buffer = "";
+    const seen: string[] = [];
+    for (const chunk of ['event: answer\nda', 'ta: {"cached":true}', "\n\n"]) {
+      const { events, rest } = parseSse(buffer + chunk);
+      buffer = rest;
+      seen.push(...events.map((e) => `${e.event} ${e.data}`));
+    }
+    expect(seen).toEqual(['answer {"cached":true}']);
   });
 });

@@ -41,7 +41,9 @@ import type {
   SurveyNote,
 } from "./api/types";
 import { ChatPanel } from "./chat/ChatPanel";
+import { clearTurns, loadTurns, saveTurns } from "./chat/history";
 import type { Turn } from "./chat/Message";
+import { markRevealed } from "./chat/useReveal";
 import { MapPanel } from "./map/MapPanel";
 import { hasMapContent } from "./map/applySpec";
 import { type DesertFilter, desertSpec } from "./map/deserts";
@@ -219,15 +221,31 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  // Ask mode.
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [activeTurn, setActiveTurn] = useState<Turn | null>(null);
+  // Ask mode. The conversation is kept in this browser, so a refresh comes back
+  // to it, with the last answer on the map; what was read before is not
+  // animated again.
+  const [restored] = useState(() => {
+    const saved = loadTurns();
+    markRevealed(saved.map((turn) => turn.id));
+    return { turns: saved, last: [...saved].reverse().find((turn) => turn.answer) ?? null };
+  });
+  const [turns, setTurns] = useState<Turn[]>(restored.turns);
+  const [activeTurn, setActiveTurn] = useState<Turn | null>(restored.last);
   // Where the Ask map should look: an answer's places, or one chip's place.
   // `at` makes the same request twice (a chip clicked again) fly again.
-  const [askFocus, setAskFocus] = useState<{ geoids: string[]; at: number }>({
-    geoids: [],
+  const [askFocus, setAskFocus] = useState<{ geoids: string[]; at: number }>(() => ({
+    geoids: (restored.last?.answer?.focus ?? []).map((place) => place.geoid),
     at: 0,
-  });
+  }));
+
+  useEffect(() => saveTurns(turns), [turns]);
+
+  function newConversation() {
+    setTurns([]);
+    setActiveTurn(null);
+    setAskFocus({ geoids: [], at: Date.now() });
+    clearTurns();
+  }
 
   // News mode.
   const [view, setView] = useState<NewsMapView>(viewFromUrl);
@@ -437,6 +455,7 @@ export default function App() {
               activeMapTurnId={activeTurn?.id ?? null}
               onRestoreMap={(turn) => showTurn(turn)}
               onFlyTo={showTurn}
+              onNewConversation={newConversation}
               seed={seed}
             />
           )}

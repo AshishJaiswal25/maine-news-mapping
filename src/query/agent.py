@@ -23,8 +23,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.agent import executor
 from src.models.llm_client import UsageTracker, build_chat_model
 from src.news.compare import DEFAULT_CHARTS
-from src.query import fetches, news_fetches
-from src.query.schemas import Answer, ChartId, Comparison, FetchRecord, MapSpec, SurveyNote
+from src.query import fetches, memory, news_fetches, progress
+from src.query.schemas import (
+    Answer,
+    ChartId,
+    Comparison,
+    FetchRecord,
+    HistoryTurn,
+    MapSpec,
+    SurveyNote,
+)
 from src.query.store import QueryStore, build_query_store
 from src.utils.config import Effort
 from src.utils.logger import get_logger
@@ -152,6 +160,15 @@ desert category, for counties, districts and groups), outlets (how many \
 outlets wrote about each). Two to four is plenty. Lead the prose with the \
 difference that matters, with its numbers, and say when places differ so much \
 in size that per-resident figures are the fair comparison.
+
+FOLLOW-UPS
+
+Earlier turns of the conversation come before the question, each answer with \
+the fetches it rested on. Use them to resolve what a follow-up leaves out: \
+"what about Lubec?" or "and for schools?" asks the earlier fetch again with \
+the place or topic changed. Call the fetch again rather than repeating numbers \
+from an earlier answer, so every figure in this answer comes from this turn's \
+rows.
 
 STYLE
 
@@ -368,6 +385,14 @@ def _decode_stray_escapes(text: str) -> str:
     return _LITERAL_WHITESPACE_ESCAPE.sub(lambda m: _WHITESPACE_CHARS[m.group(1)], text)
 
 
+def _safely(listener: Callable[[str], None], label: str) -> None:
+    """Tell a progress listener something; its failure is never the answer's."""
+    try:
+        listener(label)
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("query.progress_failed", error=str(exc))
+
+
 def _plain(value: Any) -> Any:
     """A model argument as plain data."""
     return value.model_dump(exclude_none=True) if isinstance(value, BaseModel) else value
@@ -423,10 +448,18 @@ class QueryAgent:
         recorder: list[FetchRecord],
         maps: list[MapSpec] | None = None,
         comparisons: list[Comparison] | None = None,
+        on_step: Callable[[str], None] | None = None,
     ) -> list[StructuredTool]:
-        """Wrap each fetch as a tool that records its own invocation."""
+        """Wrap each fetch as a tool that records its own invocation.
+
+        ``on_step`` hears each fetch as it starts, in words for the reader.
+        """
         drawn = maps if maps is not None else []
         compared = comparisons if comparisons is not None else []
+
+        def announce(name: str, arguments: dict[str, Any]) -> None:
+            if on_step is not None:
+                _safely(on_step, progress.step_label(name, arguments))
 
         def compare_places(**kwargs: Any) -> dict[str, Any]:
             # Nested arguments arrive as models; the record keeps plain data,
@@ -435,6 +468,7 @@ class QueryAgent:
                 key: [_plain(item) for item in value] if isinstance(value, list) else value
                 for key, value in kwargs.items()
             }
+            announce("news_compare_places", arguments)
             try:
                 rows, note, spec, comparison = news_fetches.news_compare_places(
                     news_fetches.open_news_store(),
@@ -466,6 +500,7 @@ class QueryAgent:
             fn: Callable[..., news_fetches.NewsFetchResult],
         ) -> StructuredTool:
             def run(**kwargs: Any) -> dict[str, Any]:
+                announce(name, kwargs)
                 try:
                     rows, note, spec = fn(news_fetches.open_news_store(), **kwargs)
                 except news_fetches.NewsUnavailableError as exc:
@@ -494,6 +529,7 @@ class QueryAgent:
             fn: Callable[..., fetches.FetchResult],
         ) -> StructuredTool:
             def run(**kwargs: Any) -> dict[str, Any]:
+                announce(name, kwargs)
                 rows, note = fn(self.store, **kwargs)
                 recorder.append(
                     FetchRecord(fetch=name, arguments=kwargs, row_count=len(rows), note=note)
@@ -772,30 +808,41 @@ class QueryAgent:
             unanswerable_reason=model_answer.unanswerable_reason,
         )
 
-    async def ask(self, question: str, history: list[dict[str, str]] | None = None) -> Answer:
-        """Answer one question, grounded in fetched rows."""
+    async def ask(
+        self,
+        question: str,
+        history: list[HistoryTurn] | list[dict[str, Any]] | None = None,
+        on_step: Callable[[str], None] | None = None,
+    ) -> Answer:
+        """Answer one question, grounded in fetched rows.
+
+        ``history`` is the conversation so far; see :mod:`src.query.memory`.
+        ``on_step`` hears what the agent is doing as it happens, for a reader
+        who is waiting. It may be called from a worker thread.
+        """
         records: list[FetchRecord] = []
         maps: list[MapSpec] = []
         comparisons: list[Comparison] = []
-        tools = self._build_tools(records, maps, comparisons)
+        tools = self._build_tools(records, maps, comparisons, on_step)
 
-        task = question
-        if history:
-            prior = "\n".join(
-                f"{turn.get('role', 'user')}: {turn.get('content', '')}" for turn in history[-6:]
-            )
-            task = f"Earlier in this conversation:\n{prior}\n\nCurrent question: {question}"
-
+        # The system prompt and tools are identical for every question, and
+        # the earlier conversation is identical to what the last question sent,
+        # so both are read from the prompt cache whenever a question follows
+        # another within five minutes. Only the new question is volatile.
         message_history = await executor.gather(
             self.model,
             tools=list(tools),
             system=QUERY_SYSTEM,
-            task=task,
+            task=question,
+            history=memory.conversation_messages(memory.normalize(history)),
             tracker=self.tracker,
             # Answering needs one or two fetches. A higher ceiling here just
             # lets a confused turn spend money without improving the answer.
             max_iterations=4,
+            cache_prompt=True,
         )
+        if on_step is not None:
+            _safely(on_step, progress.WRITING)
         model_answer = await executor.extract(
             self.model,
             _ModelAnswer,
@@ -803,15 +850,11 @@ class QueryAgent:
             instruction=EXTRACT_INSTRUCTION,
             tracker=self.tracker,
             tools=list(tools),
+            cache_prompt=True,
         )
 
         # Rows come from recorded execution, re-fetched from the tool messages'
         # source of truth rather than from anything the model echoed back.
-        rows: list[dict[str, Any]] = []
-        for message in message_history:
-            content = getattr(message, "content", None)
-            if isinstance(content, str) and content.startswith("{'rows'"):
-                continue  # tool payloads are captured below via `records`
         rows = self._collect_rows(message_history)
 
         answer = self._assemble(model_answer, records, rows, maps, comparisons)
@@ -822,6 +865,11 @@ class QueryAgent:
             rows=len(answer.rows),
             grounded=answer.is_grounded,
             cost_usd=round(self.tracker.cost_usd, 5),
+            calls=self.tracker.calls,
+            input_tokens=self.tracker.input_tokens,
+            cache_read_tokens=self.tracker.cache_read_tokens,
+            cache_write_tokens=self.tracker.cache_write_tokens,
+            output_tokens=self.tracker.output_tokens,
         )
         return answer
 

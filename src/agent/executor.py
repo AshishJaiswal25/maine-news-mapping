@@ -46,9 +46,22 @@ MAX_TOOL_ITERATIONS = 8
 # Server-side tools can pause a long turn. Each restart resumes it.
 MAX_PAUSE_RESTARTS = 3
 
+# Five-minute prompt cache. Used twice per request when caching is on: once on
+# the system prompt, which with the tools rendered before it is the prefix every
+# caller shares, and once as the request's automatic breakpoint, which lands on
+# the newest block so each call in a loop reads everything the previous one
+# wrote. Two of the four breakpoints a request may carry.
+EPHEMERAL = {"type": "ephemeral"}
+
 
 class ToolLoopError(RuntimeError):
     """Raised when the loop cannot make progress."""
+
+
+def _system_message(system: str, cache_prompt: bool) -> SystemMessage:
+    if not cache_prompt:
+        return SystemMessage(content=system)
+    return SystemMessage(content=[{"type": "text", "text": system, "cache_control": EPHEMERAL}])
 
 
 async def gather(
@@ -59,11 +72,22 @@ async def gather(
     task: str,
     tracker: UsageTracker,
     max_iterations: int = MAX_TOOL_ITERATIONS,
+    history: list[BaseMessage] | None = None,
+    cache_prompt: bool = False,
 ) -> list[BaseMessage]:
     """Let the model research freely, returning the full message history.
 
     ``tools`` may mix server-tool dicts and client-side ``BaseTool`` objects.
     Only the latter are executed here.
+
+    ``history`` is earlier conversation, placed between the system prompt and
+    ``task`` as real user and assistant turns. It must start with a user turn.
+
+    ``cache_prompt`` marks the system prompt and each call's newest block for
+    the prompt cache. Every iteration re-sends the whole conversation, so from
+    the second call on, all but the newest tool result is read at a tenth of
+    the input price. The system and tools must then be byte-identical from
+    call to call; anything that varies belongs in ``task``.
 
     The returned history is fed to ``extract`` so the extraction call sees
     everything the model read, without paying to fetch it again.
@@ -73,9 +97,15 @@ async def gather(
     executable: dict[str, BaseTool] = {
         tool.name: tool for tool in tools if isinstance(tool, BaseTool)
     }
-    bound = model.bind_tools(tools) if tools else model
+    bound: Any = model.bind_tools(tools) if tools else model
+    if cache_prompt:
+        bound = bound.bind(cache_control=EPHEMERAL)
 
-    messages: list[BaseMessage] = [SystemMessage(content=system), HumanMessage(content=task)]
+    messages: list[BaseMessage] = [
+        _system_message(system, cache_prompt),
+        *(history or []),
+        HumanMessage(content=task),
+    ]
     pause_restarts = 0
 
     for iteration in range(max_iterations):
@@ -149,8 +179,12 @@ async def extract[SchemaT: BaseModel](
     instruction: str,
     tracker: UsageTracker,
     tools: list[Any] | None = None,
+    cache_prompt: bool = False,
 ) -> SchemaT:
     """Turn a research history into one validated structured object.
+
+    ``cache_prompt`` should match the ``gather`` call the history came from:
+    with it, everything ``gather`` last sent is read back from the cache.
 
     The constraint rides on the API's ``output_config.format`` rather than on
     a synthetic tool call, which would collide with the server tools bound
@@ -173,6 +207,8 @@ async def extract[SchemaT: BaseModel](
 
     llm: Any = model.bind_tools(tools, tool_choice={"type": "none"}) if tools else model
     llm = llm.bind(output_config={"format": _convert_to_anthropic_output_config_format(schema)})
+    if cache_prompt:
+        llm = llm.bind(cache_control=EPHEMERAL)
     raw = await llm.ainvoke([*history, HumanMessage(content=instruction)])
     if not isinstance(raw, AIMessage):  # pragma: no cover - defensive
         raise ToolLoopError(f"expected AIMessage from extraction, got {type(raw).__name__}")

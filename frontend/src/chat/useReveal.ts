@@ -27,6 +27,11 @@ const TICK_MS = 28;
 // user actually sees - skip the animation entirely.
 const revealedAlready = new Set<string>();
 
+/** Messages restored from an earlier visit were read then; they render whole. */
+export function markRevealed(ids: Iterable<string>): void {
+  for (const id of ids) revealedAlready.add(id);
+}
+
 export function useReveal(id: string, text: string, enabled: boolean): [string, boolean] {
   // A message already revealed renders whole, immediately.
   const shouldAnimate = enabled && !revealedAlready.has(id);

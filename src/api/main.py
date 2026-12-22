@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.api.routes import router
+from src.query.answer_cache import AnswerCache
 from src.utils.config import settings
 from src.utils.logger import configure_logging, get_logger
 
@@ -51,6 +52,14 @@ def create_app() -> FastAPI:
     # compresses about tenfold; a free instance's first load is slow enough.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.include_router(router)
+
+    # Per application rather than per module, so each app built in a test
+    # starts with an empty cache and a stubbed answer never leaks between them.
+    app.state.answer_cache = (
+        AnswerCache(settings.ask_answer_cache_size, settings.ask_answer_cache_ttl_s)
+        if settings.ask_answer_cache_size > 0
+        else None
+    )
 
     # Mounted after the API routes, which therefore always win. The interface
     # is a single page with no client-side routes, so "/" is its only entry.

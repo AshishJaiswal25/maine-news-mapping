@@ -125,6 +125,154 @@ class TestAsk:
         assert "ceiling" in response.json()["detail"].lower()
 
 
+def _events(body: str) -> list[tuple[str, Any]]:
+    """Server-sent events as (name, data) pairs, keep-alive comments skipped."""
+    import json
+
+    events = []
+    for block in body.strip().split("\n\n"):
+        lines = [line for line in block.splitlines() if not line.startswith(":")]
+        if not lines:
+            continue
+        name = next(line[7:] for line in lines if line.startswith("event: "))
+        data = next(line[6:] for line in lines if line.startswith("data: "))
+        events.append((name, json.loads(data)))
+    return events
+
+
+class TestAskStream:
+    def test_steps_arrive_before_the_answer(
+        self, client: TestClient, grounded_answer: Answer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def fake_ask(
+            self: Any, question: str, history: Any = None, on_step: Any = None
+        ) -> Answer:
+            on_step("Finding outlets that cover Machias")
+            on_step("Writing the answer")
+            return grounded_answer
+
+        monkeypatch.setattr("src.query.agent.QueryAgent.ask", fake_ask)
+        monkeypatch.setattr("src.query.agent.QueryAgent.__init__", lambda self: None)
+
+        response = client.post("/ask/stream", json={"question": "Who covers Machias?"})
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+
+        events = _events(response.text)
+        assert events[:2] == [
+            ("step", {"label": "Finding outlets that cover Machias"}),
+            ("step", {"label": "Writing the answer"}),
+        ]
+        name, data = events[-1]
+        assert name == "answer"
+        assert data["cached"] is False
+        # The note survives this transport too.
+        assert data["answer"]["survey_note"]["caveat"]
+
+    def test_a_failure_mid_answer_is_an_error_event(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.models.llm_client import BudgetExceededError
+
+        async def broke(self: Any, question: str, history: Any = None, on_step: Any = None) -> Any:
+            raise BudgetExceededError(5.0, 5.0)
+
+        monkeypatch.setattr("src.query.agent.QueryAgent.ask", broke)
+        monkeypatch.setattr("src.query.agent.QueryAgent.__init__", lambda self: None)
+
+        events = _events(client.post("/ask/stream", json={"question": "Who covers Machias?"}).text)
+        assert events[-1][0] == "error"
+        assert events[-1][1]["status"] == 429
+
+    def test_refusals_before_any_work_are_plain_http_errors(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("src.utils.config.settings.ask_enabled", False)
+        response = client.post("/ask/stream", json={"question": "Who covers Machias?"})
+        assert response.status_code == 503
+
+
+class TestAnswerCache:
+    def test_a_repeat_question_is_not_answered_twice(
+        self, client: TestClient, grounded_answer: Answer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = 0
+
+        async def fake_ask(self: Any, question: str, history: Any = None, **_: Any) -> Answer:
+            nonlocal calls
+            calls += 1
+            return grounded_answer
+
+        monkeypatch.setattr("src.query.agent.QueryAgent.ask", fake_ask)
+        monkeypatch.setattr("src.query.agent.QueryAgent.__init__", lambda self: None)
+
+        first = client.post("/ask", json={"question": "Who covers Machias?"})
+        again = client.post("/ask", json={"question": "who covers machias"})
+        streamed = _events(
+            client.post("/ask/stream", json={"question": "Who covers Machias?"}).text
+        )
+
+        assert calls == 1
+        assert first.headers.get("x-answer-cache") is None
+        assert again.headers.get("x-answer-cache") == "hit"
+        assert again.json()["text"] == first.json()["text"]
+        assert streamed == [("answer", {"answer": first.json(), "cached": True})]
+
+    def test_a_cached_answer_is_served_after_the_budget_is_spent(
+        self, client: TestClient, grounded_answer: Answer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cached answer costs nothing, so the spend limits do not apply."""
+        from src.api.guard import AskRefusedError
+
+        async def fake_ask(self: Any, question: str, history: Any = None, **_: Any) -> Answer:
+            return grounded_answer
+
+        monkeypatch.setattr("src.query.agent.QueryAgent.ask", fake_ask)
+        monkeypatch.setattr("src.query.agent.QueryAgent.__init__", lambda self: None)
+        assert client.post("/ask", json={"question": "Who covers Machias?"}).status_code == 200
+
+        def refuse(_: str, now: float | None = None) -> None:
+            raise AskRefusedError(429, "Today's budget is spent.")
+
+        monkeypatch.setattr("src.api.routes.guard.check", refuse)
+        assert client.post("/ask", json={"question": "Who covers Machias?"}).status_code == 200
+        assert client.post("/ask", json={"question": "Who covers Lubec?"}).status_code == 429
+
+    def test_a_follow_up_is_keyed_on_the_conversation(
+        self, client: TestClient, grounded_answer: Answer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[Any] = []
+
+        async def fake_ask(self: Any, question: str, history: Any = None, **_: Any) -> Answer:
+            seen.append(history)
+            return grounded_answer
+
+        monkeypatch.setattr("src.query.agent.QueryAgent.ask", fake_ask)
+        monkeypatch.setattr("src.query.agent.QueryAgent.__init__", lambda self: None)
+
+        def ask(previous: str) -> None:
+            client.post(
+                "/ask",
+                json={
+                    "question": "What about Lubec?",
+                    "history": [
+                        {"role": "user", "content": previous},
+                        {
+                            "role": "assistant",
+                            "content": "Four stories.",
+                            "fetches": [{"fetch": "news_stories", "arguments": {"place": "x"}}],
+                        },
+                    ],
+                },
+            )
+
+        ask("What was the news in Machias?")
+        ask("What was the school news in Machias?")
+        assert len(seen) == 2
+        # The fetches travel with the history to the agent.
+        assert seen[0][1].fetches[0].fetch == "news_stories"
+
+
 class TestGeography:
     def test_missing_boundaries_explain_the_remedy(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

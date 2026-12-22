@@ -101,6 +101,12 @@ class Settings(BaseSettings):
     ask_enabled: bool = True
     ask_daily_budget_usd: float | None = Field(default=None, gt=0)
     ask_rate_limit_per_hour: int = Field(default=0, ge=0)
+    # Finished answers kept for repeat questions on the same data. A hit costs
+    # nothing and skips the limits above. 0 entries turns the cache off.
+    ask_answer_cache_size: int = Field(default=128, ge=0)
+    # Also bounds how long a reviewed change in the registry can take to show
+    # when the registry is read from ArcGIS, whose edits this process cannot see.
+    ask_answer_cache_ttl_s: float = Field(default=6 * 3600, gt=0)
 
     # --- Census --------------------------------------------------------------
     census_api_key: str = ""

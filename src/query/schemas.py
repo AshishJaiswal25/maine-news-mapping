@@ -381,6 +381,30 @@ class Answer(BaseModel):
         return any(record.row_count > 0 for record in self.fetches)
 
 
+class HistoryFetch(BaseModel):
+    """A fetch an earlier answer ran, as the interface received it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    fetch: str = Field(max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class HistoryTurn(BaseModel):
+    """One earlier turn of the conversation.
+
+    An assistant turn may carry the fetches its answer ran, so a follow-up such
+    as "and for schools?" can see which place the last answer looked at rather
+    than guess it from the prose.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(default="", max_length=8000)
+    fetches: list[HistoryFetch] = Field(default_factory=list, max_length=8)
+
+
 class AskRequest(BaseModel):
     """An incoming question from the interface."""
 
@@ -389,4 +413,4 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=2000)
     # Prior turns, so follow-ups like "what about Lubec?" resolve. Bounded to
     # keep latency and cost predictable.
-    history: list[dict[str, str]] = Field(default_factory=list, max_length=20)
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=20)

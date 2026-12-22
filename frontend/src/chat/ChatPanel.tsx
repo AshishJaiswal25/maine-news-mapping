@@ -2,31 +2,39 @@
  * The conversation.
  *
  * History is passed back to the API so follow-ups like "what about Lubec?"
- * resolve. AskRequest caps it at 20 turns, so this trims before sending rather
- * than letting a long session start failing validation.
+ * resolve, each earlier answer with the fetches it ran (see ./history).
+ *
+ * While a question is in flight, the agent's own steps stream in and are
+ * listed as they happen: "Comparing Bangor and Lewiston", then "Writing the
+ * answer". Each comes from a fetch that actually started, so the wait says
+ * what is being looked up rather than passing time.
  */
 
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, ask } from "../api/client";
-import type { Answer, FocusPlace } from "../api/types";
+import { ApiError, ask, askStream } from "../api/client";
+import type { Answer, AskRequest, FocusPlace } from "../api/types";
 import { EXAMPLE_QUESTIONS } from "../landing/Landing";
+import { historyFor } from "./history";
 import { Message, type Turn } from "./Message";
 
-const HISTORY_LIMIT = 20;
+/** Shown until the agent's first step arrives: it is reading and choosing. */
+const FIRST_STEP = "Reading the question";
 
-// Shown while a question is in flight. Named after what the agent is actually
-// doing rather than generic filler, so a wait of several seconds tells the
-// reader something instead of just passing time.
-const WORKING_STATES = [
-  "Reading the question",
-  "Choosing a lookup",
-  "Searching Maine outlets",
-  "Checking what has been surveyed",
-  "Reading the returned rows",
-  "Writing the answer",
-];
-const WORKING_TICK_MS = 2200;
+/**
+ * The streamed answer, or the plain one from a server that predates the
+ * stream. That server also predates fetches in the history, so they are left
+ * off for it.
+ */
+async function answerFor(request: AskRequest, onStep: (label: string) => void): Promise<Answer> {
+  try {
+    return (await askStream(request, (step) => onStep(step.label))).answer;
+  } catch (exc) {
+    if (!(exc instanceof ApiError) || (exc.status !== 404 && exc.status !== 405)) throw exc;
+    const history = request.history.map(({ role, content }) => ({ role, content }));
+    return ask({ ...request, history });
+  }
+}
 
 /** How close to the bottom still counts as "following along", in pixels. */
 const FOLLOW_THRESHOLD = 120;
@@ -38,6 +46,8 @@ interface Props {
   activeMapTurnId: string | null;
   onRestoreMap: (turn: Turn) => void;
   onFlyTo: (turn: Turn, place: FocusPlace) => void;
+  /** Clears the conversation, here and in this browser's saved copy. */
+  onNewConversation: () => void;
   /** A question to place in the box, from the front page. Never sent on its own. */
   seed?: { text: string; id: number } | null;
 }
@@ -49,6 +59,7 @@ export function ChatPanel({
   activeMapTurnId,
   onRestoreMap,
   onFlyTo,
+  onNewConversation,
   seed,
 }: Props) {
   const [draft, setDraft] = useState("");
@@ -61,7 +72,8 @@ export function ChatPanel({
     inputRef.current?.focus();
   }, [seed]);
   const [busy, setBusy] = useState(false);
-  const [workingIndex, setWorkingIndex] = useState(0);
+  // The agent's steps for the question in flight, in the order they began.
+  const [steps, setSteps] = useState<string[]>([]);
   const turnsRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
 
@@ -96,18 +108,6 @@ export function ChatPanel({
     following.current = true;
   }, [turns.length]);
 
-  useEffect(() => {
-    if (!busy) {
-      setWorkingIndex(0);
-      return;
-    }
-    const timer = setInterval(
-      () => setWorkingIndex((i) => Math.min(i + 1, WORKING_STATES.length - 1)),
-      WORKING_TICK_MS,
-    );
-    return () => clearInterval(timer);
-  }, [busy]);
-
   async function submit(question: string) {
     const trimmed = question.trim();
     if (trimmed.length < 3 || busy) return;
@@ -116,15 +116,14 @@ export function ChatPanel({
     const withQuestion = [...turns, userTurn];
     onTurns(withQuestion);
     setDraft("");
+    setSteps([]);
     setBusy(true);
 
     try {
-      const answer: Answer = await ask({
-        question: trimmed,
-        history: turns
-          .slice(-HISTORY_LIMIT)
-          .map((turn) => ({ role: turn.role, content: turn.text })),
-      });
+      const answer: Answer = await answerFor(
+        { question: trimmed, history: historyFor(turns) },
+        (label) => setSteps((current) => [...current, label]),
+      );
       const assistantTurn: Turn = {
         id: crypto.randomUUID(),
         role: "assistant",
@@ -150,7 +149,20 @@ export function ChatPanel({
   return (
     <section className="chat-panel">
       <header className="chat-header">
-        <h1>Maine News Ecosystem Map</h1>
+        <div className="chat-header-row">
+          <h1>Maine News Ecosystem Map</h1>
+          {turns.length > 0 && (
+            <button
+              type="button"
+              className="new-conversation"
+              onClick={onNewConversation}
+              disabled={busy}
+              title="Start over: follow-up questions will no longer see this conversation"
+            >
+              New conversation
+            </button>
+          )}
+        </div>
         <p>Ask about local news coverage across Maine's 529 municipalities.</p>
       </header>
 
@@ -185,13 +197,28 @@ export function ChatPanel({
 
         {busy && (
           <div className="turn turn-assistant">
-            <div className="bubble bubble-thinking">
-              <span className="working-dots">
-                <i />
-                <i />
-                <i />
-              </span>
-              {WORKING_STATES[workingIndex]}…
+            <div className="bubble bubble-steps" aria-live="polite">
+              <ol className="agent-steps">
+                {[FIRST_STEP, ...steps].map((label, index, all) => {
+                  const current = index === all.length - 1;
+                  return (
+                    <li key={index} className={current ? "is-current" : "is-done"}>
+                      {current ? (
+                        <span className="working-dots" aria-hidden="true">
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      ) : (
+                        <span className="step-done" aria-hidden="true">
+                          ✓
+                        </span>
+                      )}
+                      {current ? `${label}…` : label}
+                    </li>
+                  );
+                })}
+              </ol>
             </div>
           </div>
         )}

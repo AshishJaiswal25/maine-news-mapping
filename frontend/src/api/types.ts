@@ -161,9 +161,21 @@ export interface Answer {
   unanswerable_reason: string | null;
 }
 
+/** One earlier turn, with the fetches an answer ran so a follow-up can see them. */
+export interface HistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+  fetches?: { fetch: string; arguments: Record<string, unknown> }[];
+}
+
 export interface AskRequest {
   question: string;
-  history: { role: string; content: string }[];
+  history: HistoryTurn[];
+}
+
+/** What the agent is doing, from `/ask/stream`, in words for the reader. */
+export interface AskStep {
+  label: string;
 }
 
 export type MuniType =
