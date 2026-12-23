@@ -227,7 +227,7 @@ One Render web service hosts the whole site: the Docker image builds the interfa
 git push origin main                     # Render rebuilds automatically
 ```
 
-To create the service: Render dashboard → New → Blueprint → this repository (`render.yaml`), then enter `ANTHROPIC_API_KEY` (for the Ask tab) and optionally `MNEM_MEDIACLOUD_API_KEY`. The free plan sleeps after 15 idle minutes, so open the site a minute before showing it.
+To create the service: Render dashboard → New → Blueprint → this repository (`render.yaml`), then enter `ANTHROPIC_API_KEY` (for the Ask tab) and optionally `MNEM_MEDIACLOUD_API_KEY`. It runs on the Starter plan, which stays awake; the free plan slept after 15 idle minutes and took up to a minute to wake.
 
 The basemap is OpenStreetMap, which needs no credential.
 Switching to an Esri basemap is one line once an API key exists.

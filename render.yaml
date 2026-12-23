@@ -6,7 +6,9 @@ services:
   - type: web
     name: maine-news-map
     runtime: docker
-    plan: free
+    # Starter, not free: the free plan sleeps after 15 idle minutes, takes up
+    # to a minute to wake, and is the first to go when Render has trouble.
+    plan: starter
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     autoDeploy: true
