@@ -362,6 +362,13 @@ class Answer(BaseModel):
     comparison: Comparison | None = Field(
         default=None, description="Set when the answer compares regions: its charts."
     )
+    general_knowledge: str | None = Field(
+        default=None,
+        description=(
+            "Said from the model's own knowledge rather than the fetched rows. The "
+            "interface shows it apart from ``text``, under a 'General knowledge' tag."
+        ),
+    )
     unanswerable_reason: str | None = Field(
         default=None,
         description=(

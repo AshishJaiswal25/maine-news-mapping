@@ -6,7 +6,7 @@
  * scrolling back through them must not be.
  */
 
-import Markdown from "react-markdown";
+import Markdown, { type Components } from "react-markdown";
 
 import type { Answer, CompareRegion, FocusPlace } from "../api/types";
 import { hasMapContent } from "../map/applySpec";
@@ -31,11 +31,45 @@ interface Props {
   onFlyTo: (turn: Turn, place: FocusPlace) => void;
 }
 
+// Links open away from the app and cannot refer it traffic.
+const MARKDOWN: Components = {
+  a: ({ ...props }) => <a {...props} target="_blank" rel="noopener noreferrer nofollow" />,
+};
+
+/**
+ * What the model said from its own knowledge rather than the project's data,
+ * set apart and tagged so it can never be read as a finding of the map.
+ */
+function GeneralKnowledge({ text, revealing }: { text: string; revealing: boolean }) {
+  return (
+    <aside className="general-knowledge" aria-label="General knowledge, not from this project's data">
+      <div className="general-knowledge-head">
+        <span className="general-knowledge-tag">General knowledge</span>
+        <span className="general-knowledge-note">Not from this project's data</span>
+      </div>
+      <div className="prose">
+        <Markdown components={MARKDOWN}>{text}</Markdown>
+        {revealing && <span className="caret" />}
+      </div>
+    </aside>
+  );
+}
+
 export function Message({ turn, isActiveMap, onRestoreMap, onFlyTo }: Props) {
+  // An answer the data said nothing about is general knowledge alone; that
+  // text is what reveals. Otherwise the data's prose reveals, and any general
+  // knowledge follows it once it has.
+  const general = turn.answer?.general_knowledge?.trim() ?? "";
+  const generalOnly = !turn.text.trim() && general !== "";
+
   // Called unconditionally: hooks cannot sit behind the early returns below.
   // A user turn or an error passes empty text and nothing animates.
   const animatable = turn.role === "assistant" && !turn.error;
-  const [revealed, revealing] = useReveal(turn.id, animatable ? turn.text : "", animatable);
+  const [revealed, revealing] = useReveal(
+    turn.id,
+    animatable ? (generalOnly ? general : turn.text) : "",
+    animatable,
+  );
 
   if (turn.role === "user") {
     return (
@@ -65,27 +99,24 @@ export function Message({ turn, isActiveMap, onRestoreMap, onFlyTo }: Props) {
 
             Partially revealed markdown renders harmlessly: an unclosed "**"
             stays literal until the closing pair arrives. */}
-        <div className="prose">
-          <Markdown
-            components={{
-              // Links open away from the app and cannot refer it traffic.
-              a: ({ ...props }) => (
-                <a {...props} target="_blank" rel="noopener noreferrer nofollow" />
-              ),
-            }}
-          >
-            {revealed}
-          </Markdown>
-          {revealing && <span className="caret" />}
-        </div>
+        {generalOnly ? (
+          <GeneralKnowledge text={revealed} revealing={revealing} />
+        ) : (
+          <div className="prose">
+            <Markdown components={MARKDOWN}>{revealed}</Markdown>
+            {revealing && <span className="caret" />}
+          </div>
+        )}
 
         {/* Everything below waits for the prose to finish, so the layout does
             not jump under a reader mid-sentence. */}
         {!revealing && answer && (
           <>
+            {general && !generalOnly && <GeneralKnowledge text={general} revealing={false} />}
+
             {/* The prose already explains what could not be answered; the
                 reason stands on its own only when there is no prose to carry it. */}
-            {answer.unanswerable_reason && !answer.text.trim() && (
+            {answer.unanswerable_reason && !answer.text.trim() && !general && (
               <p className="unanswerable">{answer.unanswerable_reason}</p>
             )}
 

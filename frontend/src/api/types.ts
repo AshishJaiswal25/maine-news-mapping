@@ -158,6 +158,8 @@ export interface Answer {
   focus?: FocusPlace[];
   /** Set when the answer compares regions. */
   comparison?: Comparison | null;
+  /** Said from the model's own knowledge, not the data; shown under its own tag. */
+  general_knowledge?: string | null;
   unanswerable_reason: string | null;
 }
 

@@ -46,6 +46,22 @@ describe("the history sent with a question", () => {
     ]);
   });
 
+  it("keeps general knowledge labelled, so a follow-up never takes it for data", () => {
+    const general = {
+      ...answer,
+      fetches: [],
+      text: "",
+      general_knowledge: "Augusta is the capital of Maine.",
+    } as Answer;
+    const [, sent] = historyFor([
+      { id: "q", role: "user", text: "What is Maine's capital?" },
+      { id: "a", role: "assistant", text: "", answer: general },
+    ]);
+    expect(sent.content).toBe(
+      "(General knowledge, not from the project's data) Augusta is the capital of Maine.",
+    );
+  });
+
   it("is trimmed to what the API accepts", () => {
     const turns = Array.from({ length: 15 }, (_, i) => exchange(i)).flat();
     const history = historyFor(turns);

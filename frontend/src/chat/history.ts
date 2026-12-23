@@ -21,10 +21,23 @@ export function historyFor(turns: Turn[]): HistoryTurn[] {
     const fetches = turn.answer?.fetches
       .slice(0, FETCHES_PER_TURN)
       .map((record) => ({ fetch: record.fetch, arguments: record.arguments }));
+    const content = contentOf(turn);
     return fetches && fetches.length > 0
-      ? { role: turn.role, content: turn.text, fetches }
-      : { role: turn.role, content: turn.text };
+      ? { role: turn.role, content, fetches }
+      : { role: turn.role, content };
   });
+}
+
+/**
+ * A turn's words as the model should remember them. General knowledge keeps
+ * its label, so a follow-up never mistakes it for something the data showed.
+ */
+function contentOf(turn: Turn): string {
+  const general = turn.answer?.general_knowledge?.trim();
+  if (!general) return turn.text;
+  return [turn.text.trim(), `(General knowledge, not from the project's data) ${general}`]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 const STORAGE_KEY = "mnem.ask.conversation.v1";

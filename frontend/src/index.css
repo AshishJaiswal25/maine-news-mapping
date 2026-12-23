@@ -331,6 +331,43 @@ body {
   color: var(--error);
 }
 
+/* Said from the model's own knowledge, not the data: set apart in a neutral
+   frame with a tag, so it is never read as one of the map's findings. */
+.general-knowledge {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px dashed #c9ccd3;
+  border-radius: 8px;
+  background: #fafafb;
+}
+.prose + .general-knowledge {
+  margin-top: 10px;
+}
+.general-knowledge:first-child {
+  margin-top: 0;
+}
+.general-knowledge-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+}
+.general-knowledge-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #eceef2;
+  color: #3f4450;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.general-knowledge-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .unanswerable {
   padding: 7px 9px;
   background: var(--warn-bg);

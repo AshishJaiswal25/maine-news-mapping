@@ -348,3 +348,41 @@ class TestMaineGeography:
         note = agent._survey_note([FetchRecord(fetch="maine_places", row_count=16)])
         assert note.completeness == "scoped"
         assert "not their news coverage" in note.caveat
+
+
+class TestGeneralKnowledge:
+    def _agent(self, tmp_path: Any) -> Any:
+        from src.query.agent import QueryAgent
+        from src.query.store import JsonlQueryStore
+
+        agent = QueryAgent.__new__(QueryAgent)
+        agent.store = JsonlQueryStore(tmp_path / "state.jsonl")
+        return agent
+
+    def test_a_general_answer_travels_apart_from_the_data_text(self, tmp_path: Any) -> None:
+        from src.query.agent import _ModelAnswer
+
+        answer = self._agent(tmp_path)._assemble(
+            _ModelAnswer(text="", general_knowledge="  Augusta is the capital of Maine. "),
+            records=[],
+            rows=[],
+        )
+        assert answer.text == ""
+        assert answer.general_knowledge == "Augusta is the capital of Maine."
+        assert not answer.is_grounded
+
+    def test_no_general_knowledge_means_none_not_an_empty_tag(self, tmp_path: Any) -> None:
+        from src.query.agent import _ModelAnswer
+
+        answer = self._agent(tmp_path)._assemble(
+            _ModelAnswer(text="Four stories.", general_knowledge="   "), records=[], rows=[]
+        )
+        assert answer.general_knowledge is None
+
+    def test_the_model_is_told_to_keep_it_out_of_the_text(self) -> None:
+        from src.query.agent import EXTRACT_INSTRUCTION, QUERY_SYSTEM, _ModelAnswer
+
+        assert "GENERAL KNOWLEDGE, ALWAYS TAGGED" in QUERY_SYSTEM
+        assert "never in the text" in EXTRACT_INSTRUCTION
+        schema = _ModelAnswer.model_json_schema()["properties"]
+        assert "General knowledge" in schema["general_knowledge"]["description"]

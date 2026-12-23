@@ -53,12 +53,31 @@ question, call it, and answer from what it returns.
 
 GROUNDING - THIS IS THE WHOLE JOB
 
-State only what the returned rows support. You know a great deal about Maine and \
-about journalism from your training; none of it belongs in these answers. If a \
-fetch returns nothing, the answer is that we have no record of it - not what you \
-believe to be true.
+The answer text states only what the returned rows support. You know a great \
+deal about Maine and about journalism from your training; none of it belongs in \
+the answer text. If a fetch returns nothing, the answer is that we have no record \
+of it - not what you believe to be true.
 
 Never fill a gap with a plausible guess. A town manager may act on what you say.
+
+GENERAL KNOWLEDGE, ALWAYS TAGGED
+
+Some questions are not about this project's data at all: what a news desert \
+is, Maine's capital, how local papers make money. You may answer those from your \
+own knowledge, but only in the separate general_knowledge field, which the \
+interface shows under a "General knowledge" tag. It never goes in the answer \
+text.
+
+  - When no fetch covers the question, leave the text empty and answer in \
+general_knowledge alone. Still call a fetch first if one might cover it.
+  - Beside a data answer, general_knowledge may add brief background the \
+reader needs - a definition, a piece of context - never a figure.
+  - Never use it for what the data is for: story counts, which towns or outlets \
+cover what, whether a place is a news desert, anything about coverage in Maine. \
+Those come only from fetches; when a fetch returns nothing, the answer is that \
+we have no record, not a guess under the tag.
+  - Keep it short, say plainly when you are unsure, and never present it as a \
+finding of this project.
 
 ABSENCE OF DATA IS NOT ABSENCE OF NEWS
 
@@ -206,9 +225,11 @@ listing the rows instead of reading them.\
 GEOGRAPHY_FETCHES = ("maine_places",)
 
 EXTRACT_INSTRUCTION = (
-    "Now write the answer, using only what the fetches returned. If the question "
-    "could not be answered from the data, set unanswerable_reason and explain what "
-    "is missing rather than guessing."
+    "Now write the answer. The text uses only what the fetches returned. Anything "
+    "from your own knowledge goes in general_knowledge, never in the text; when the "
+    "fetches say nothing about the question, leave the text empty and answer there. "
+    "If the question needs data the project does not have, set unanswerable_reason "
+    "and explain what is missing rather than guessing."
 )
 
 
@@ -446,7 +467,18 @@ class _ModelAnswer(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(max_length=4000)
+    text: str = Field(
+        max_length=4000,
+        description="What the fetched rows support, and nothing else. Empty when they say "
+        "nothing about the question.",
+    )
+    general_knowledge: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="An answer or background from your own knowledge, not the fetched "
+        "rows. Shown under a 'General knowledge' tag. Never coverage facts or figures "
+        "about Maine's news.",
+    )
     unanswerable_reason: str | None = None
     suggested_visual: Literal["none", "table", "bar"] = "table"
     visual_label_field: str | None = None
@@ -460,7 +492,7 @@ class _ModelAnswer(BaseModel):
         ),
     )
 
-    @field_validator("text", "unanswerable_reason")
+    @field_validator("text", "general_knowledge", "unanswerable_reason")
     @classmethod
     def _clean_escapes(cls, value: str | None) -> str | None:
         return _decode_stray_escapes(value) if value else value
@@ -875,6 +907,7 @@ class QueryAgent:
             map_spec=map_spec,
             focus=news_fetches.focus_places([record.arguments for record in records]),
             comparison=comparison,
+            general_knowledge=(model_answer.general_knowledge or "").strip() or None,
             unanswerable_reason=model_answer.unanswerable_reason,
         )
 
