@@ -1695,3 +1695,41 @@ def test_story_breakdown_puts_every_story_in_one_group(
     assert sum(groups.values()) == store.counts()["groups"]
     # On the map means exactly what the map counts.
     assert groups["on_map"] == len(query.stories_in_view(store))
+
+
+class _LeftoverTagger:
+    """A tagger with a batch left by a failed run, and one more story waiting."""
+
+    def __init__(self) -> None:
+        self.prepared = False
+        self.store = type("Store", (), {"spent_this_month": lambda self: 1.0})()
+
+    def pending_batch(self) -> dict[str, Any] | None:
+        return {"id": "leftover", "requests": {}}
+
+    def wait_and_collect(self, on_poll: Any = None) -> dict[str, int]:
+        return {"ok": 674}
+
+    def prepare(self, limit: int | None = None) -> list[Any]:
+        self.prepared = True
+        return []
+
+
+@pytest.mark.parametrize(("resume", "tags_the_rest"), [(False, True), (True, False)])
+def test_a_leftover_batch_does_not_hold_up_the_new_stories(
+    resume: bool, tags_the_rest: bool
+) -> None:
+    """Dec 23: a run that collected yesterday's batch left the day's 113 new
+    stories untagged until the next run. Only --resume should stop there."""
+    from main import _run_tagger
+
+    tagger = _LeftoverTagger()
+    _run_tagger(
+        tagger,  # type: ignore[arg-type]
+        noun="tagging",
+        sample=None,
+        estimate_only=False,
+        yes=True,
+        resume=resume,
+    )
+    assert tagger.prepared is tags_the_rest

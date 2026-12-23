@@ -749,7 +749,11 @@ def _run_tagger(
         )
         typer.secho(f"collected: {outcomes}", bold=True)
         typer.echo(f"spent this month: ${store.spent_this_month():.2f}")
-        return
+        # --resume asks only for the earlier batch. A batch found waiting is a
+        # run that failed before collecting it; the stories that arrived since
+        # are tagged now, rather than waiting a whole day for the next run.
+        if resume:
+            return
 
     requests = tagger.prepare(limit=sample)
     if not requests:
