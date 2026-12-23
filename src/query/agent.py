@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.agent import executor
 from src.models.llm_client import UsageTracker, build_chat_model
 from src.news.compare import DEFAULT_CHARTS
-from src.query import fetches, memory, news_fetches, progress
+from src.query import fetches, geo_fetches, memory, news_fetches, progress
 from src.query.schemas import (
     Answer,
     ChartId,
@@ -128,6 +128,15 @@ measures Media Cloud's index, and when the note says the window is provisional, 
 say so. Never call a "can't tell" place a desert, and never treat unorganized \
 territories or tribal nations as deserts: they are reported separately.
 
+MAINE'S GEOGRAPHY
+
+For facts about Maine's places themselves rather than their news - how many \
+counties it has, which county a town is in, how many towns or plantations a \
+county has, populations, land area, a town's House and Senate districts - call \
+maine_places. It reads the project's Census boundary and population data, so \
+these answers are grounded like any other. They are facts about the places, not \
+about coverage; give populations as the Census estimate the note names.
+
 COMPARING PLACES
 
 When a question sets two to four places side by side - "what is the difference \
@@ -192,6 +201,9 @@ what matters and let the table carry the detail.
 Three to six bullets is plenty. If you find yourself writing more, you are \
 listing the rows instead of reading them.\
 """
+
+# Fetches over Maine's geography, which make no claim about coverage.
+GEOGRAPHY_FETCHES = ("maine_places",)
 
 EXTRACT_INSTRUCTION = (
     "Now write the answer, using only what the fetches returned. If the question "
@@ -310,6 +322,33 @@ class _NewsOutletArgs(BaseModel):
         default=False,
         description="Include national and out-of-state stories, not only stories about Maine.",
     )
+
+
+class _MainePlacesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    place: str | None = Field(
+        default=None,
+        description="One town, city, plantation or county, for its facts, e.g. 'Machias'.",
+    )
+    county: str | None = Field(
+        default=None, description="List the places in one county, e.g. 'Washington'."
+    )
+    unit: Literal["counties", "places"] = Field(
+        default="counties",
+        description=(
+            "With no place or county: 'counties' lists Maine's counties; 'places' lists "
+            "its towns, cities, plantations and other subdivisions statewide."
+        ),
+    )
+    kind: str | None = Field(
+        default=None,
+        description=(
+            "Only places of one kind: city, town, plantation, township, unorganized, "
+            "reservation, gore."
+        ),
+    )
+    order: Literal["population", "name", "area"] = "population"
+    limit: int = Field(default=40, ge=1, le=200)
 
 
 class _NewsDesertArgs(BaseModel):
@@ -605,6 +644,17 @@ class QueryAgent:
                 args_schema=_NewsCompareArgs,
             ),
             wrap(
+                "maine_places",
+                "Maine's own geography from the project's Census data: its 16 counties, "
+                "its 529 towns, cities, plantations and unorganized places, which county "
+                "each is in, populations, land area, and for one town its House and "
+                "Senate districts. Use for questions about the places themselves: 'how "
+                "many counties does Maine have', 'which county is Machias in', 'how many "
+                "towns are in Washington County', 'the largest cities'.",
+                _MainePlacesArgs,
+                lambda store, **kwargs: geo_fetches.maine_places(**kwargs),
+            ),
+            wrap(
                 "survey_status",
                 "What has been surveyed so far, and when. Call this whenever the "
                 "question turns on something being absent.",
@@ -696,9 +746,29 @@ class QueryAgent:
         used_registry = any(
             not record.fetch.startswith("news_")
             and record.fetch
-            not in ("search_maine_news", "town_mention_counts", "maine_news_sources")
+            not in (
+                "search_maine_news",
+                "town_mention_counts",
+                "maine_news_sources",
+                *GEOGRAPHY_FETCHES,
+            )
             for record in records or []
         )
+        if records and all(record.fetch in GEOGRAPHY_FETCHES for record in records):
+            # Facts about the places themselves: complete, and no claim about
+            # coverage, so neither the registry's nor the window's caveat fits.
+            return SurveyNote(
+                completeness="scoped",
+                scopes_surveyed=coverage.scopes,
+                last_surveyed_at=coverage.last_surveyed_at,
+                outlets_in_registry=coverage.outlets_in_registry,
+                pending_review=coverage.pending_review,
+                caveat=(
+                    "From the project's boundary data: U.S. Census county subdivisions "
+                    "and population estimates. These describe the places, not their "
+                    "news coverage."
+                ),
+            )
         if used_news:
             caveat = self._news_caveat()
             if used_registry and coverage.is_empty:

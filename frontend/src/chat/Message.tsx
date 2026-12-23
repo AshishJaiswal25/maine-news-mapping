@@ -83,7 +83,9 @@ export function Message({ turn, isActiveMap, onRestoreMap, onFlyTo }: Props) {
             not jump under a reader mid-sentence. */}
         {!revealing && answer && (
           <>
-            {answer.unanswerable_reason && (
+            {/* The prose already explains what could not be answered; the
+                reason stands on its own only when there is no prose to carry it. */}
+            {answer.unanswerable_reason && !answer.text.trim() && (
               <p className="unanswerable">{answer.unanswerable_reason}</p>
             )}
 

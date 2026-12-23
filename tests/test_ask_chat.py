@@ -264,3 +264,87 @@ class TestPromptCaching:
         )
         assert payload["cache_control"] == {"type": "ephemeral"}
         assert payload["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+class TestMaineGeography:
+    """Reads the committed deploy snapshot, the same files the live site uses."""
+
+    @pytest.fixture
+    def geo(self) -> Any:
+        from pathlib import Path
+
+        from src.geo import GeoStore
+
+        return GeoStore(Path(__file__).resolve().parents[1] / "deploy" / "snapshot" / "geo")
+
+    def test_maine_has_sixteen_counties(self, geo: Any) -> None:
+        from src.query.geo_fetches import maine_places
+
+        rows, note = maine_places(geo=geo)
+        assert len(rows) == 16
+        assert note and note.startswith("Maine has 16 counties and 529 county subdivisions")
+        assert "1 gore)" in note  # one, not "1 gores"
+
+    def test_one_town_names_its_county_and_districts(self, geo: Any) -> None:
+        from src.query.geo_fetches import maine_places
+
+        rows, _ = maine_places(place="Machias", geo=geo)
+        assert rows[0]["county"] == "Washington County"
+        assert rows[0]["population"] > 0
+        assert rows[0]["house_districts"].startswith("House District")
+
+    def test_a_county_lists_its_places(self, geo: Any) -> None:
+        from src.query.geo_fetches import maine_places
+
+        rows, note = maine_places(county="Washington", kind="plantations", geo=geo)
+        assert rows and all(row["kind"] == "plantation" for row in rows)
+        assert note and note.startswith("Washington County has")
+
+    def test_the_largest_cities_come_first(self, geo: Any) -> None:
+        from src.query.geo_fetches import maine_places
+
+        rows, _ = maine_places(unit="places", kind="cities", limit=3, geo=geo)
+        populations = [row["population"] for row in rows]
+        assert populations == sorted(populations, reverse=True)
+        assert rows[0]["place"] == "Portland"
+
+    def test_an_unknown_place_says_so(self, geo: Any) -> None:
+        from src.query.geo_fetches import maine_places
+
+        rows, note = maine_places(place="Atlantis", geo=geo)
+        assert rows == [] and note
+
+    @pytest.mark.parametrize(
+        ("said", "kind"),
+        [
+            ("cities", "city"),
+            ("townships", "township"),
+            ("Unorganized territories", "unorganized"),
+            ("town", "town"),
+            ("tribal reservations", "reservation"),
+            ("villages", None),
+        ],
+    )
+    def test_kinds_are_read_as_people_say_them(self, said: str, kind: str | None) -> None:
+        from src.query.geo_fetches import resolve_kind
+
+        assert resolve_kind(said) == kind
+
+    def test_the_agent_offers_it_and_its_note_is_not_about_coverage(self) -> None:
+        from src.query.agent import QueryAgent
+
+        agent = QueryAgent.__new__(QueryAgent)
+        agent.store = None  # type: ignore[assignment]
+        assert "maine_places" in {tool.name for tool in agent._build_tools([])}
+        assert progress.step_label("maine_places", {}) == "Looking up Maine's counties"
+
+    def test_a_geography_answer_carries_its_own_note(self, tmp_path: Any) -> None:
+        """Not the registry's "nothing surveyed", which says nothing about counties."""
+        from src.query.agent import QueryAgent
+        from src.query.store import JsonlQueryStore
+
+        agent = QueryAgent.__new__(QueryAgent)
+        agent.store = JsonlQueryStore(tmp_path / "state.jsonl")
+        note = agent._survey_note([FetchRecord(fetch="maine_places", row_count=16)])
+        assert note.completeness == "scoped"
+        assert "not their news coverage" in note.caveat

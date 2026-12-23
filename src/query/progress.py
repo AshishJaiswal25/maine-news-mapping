@@ -58,7 +58,18 @@ def _compare(a: dict[str, Any]) -> str:
     return f"Comparing {_listed(names)}{_topic(a)}" if names else "Comparing places"
 
 
+def _geography(a: dict[str, Any]) -> str:
+    if a.get("place"):
+        return f"Looking up {a['place']}"
+    if a.get("county"):
+        return f"Listing the places in {a['county']}"
+    if a.get("unit") == "places":
+        return "Listing Maine's towns and cities"
+    return "Looking up Maine's counties"
+
+
 _LABELS: dict[str, Callable[[dict[str, Any]], str]] = {
+    "maine_places": _geography,
     "news_window_summary": lambda a: "Reading the news window's totals",
     "news_stories": _stories,
     "news_place_ranking": _ranking,
